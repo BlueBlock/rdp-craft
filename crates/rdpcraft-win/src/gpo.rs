@@ -147,6 +147,8 @@ fn read_gpo_layer(is_hklm: bool) -> PolicyLayer {
         disable_ai_prompt_copy: reg_read_bool(hkey, "DisableAiPromptCopy"),
         audit_event_log_enabled: reg_read_bool(hkey, "AuditEventLogEnabled"),
         log_level: reg_read_string(hkey, "LogLevel"),
+        disable_update_check: reg_read_bool(hkey, "DisableUpdateCheck"),
+        update_feed_url: reg_read_string(hkey, "UpdateFeedUrl"),
     };
 
     unsafe {

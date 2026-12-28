@@ -70,6 +70,10 @@ pub struct PolicyLayer {
     pub audit_event_log_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub log_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_update_check: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_feed_url: Option<String>,
 }
 
 /// Resolved effective policy with full provenance for `rdpcraft policy --json` and UI lock badges.
@@ -87,6 +91,8 @@ pub struct EffectivePolicy {
     pub disable_ai_prompt_copy: PolicyValue<bool>,
     pub audit_event_log_enabled: PolicyValue<bool>,
     pub log_level: PolicyValue<String>,
+    pub disable_update_check: PolicyValue<bool>,
+    pub update_feed_url: PolicyValue<Option<String>>,
 }
 
 impl Default for EffectivePolicy {
@@ -175,6 +181,17 @@ impl EffectivePolicy {
                 user.log_level.clone(),
                 "info".to_owned(),
             ),
+            disable_update_check: resolve_val(
+                hklm.disable_update_check,
+                hkcu.disable_update_check,
+                user.disable_update_check,
+                false,
+            ),
+            update_feed_url: resolve_opt(
+                clean_opt_str(hklm.update_feed_url.as_deref()),
+                clean_opt_str(hkcu.update_feed_url.as_deref()),
+                clean_opt_str(user.update_feed_url.as_deref()),
+            ),
         }
     }
 
@@ -192,7 +209,15 @@ impl EffectivePolicy {
             || self.disable_ai_prompt_copy.locked
             || self.audit_event_log_enabled.locked
             || self.log_level.locked
+            || self.disable_update_check.locked
+            || self.update_feed_url.locked
     }
+}
+
+fn clean_opt_str(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn resolve_val<T>(hklm: Option<T>, hkcu: Option<T>, user: Option<T>, default: T) -> PolicyValue<T> {

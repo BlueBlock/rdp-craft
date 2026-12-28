@@ -7,7 +7,7 @@ If you discover a security vulnerability in RdpCraft, please report it privately
 ## Security Design Invariants
 
 - **Zero credential storage:** RdpCraft never stores, encrypts, or intercepts RDP passwords. All authentication stays inside Windows `mstsc.exe` and Windows Credential Manager.
-- **Zero telemetry / zero phone-home:** RdpCraft makes zero outbound network requests and embeds zero cloud AI SDKs, analytics, or auto-updaters.
+- **Zero telemetry / notify-only optional update check:** RdpCraft collects zero analytics, zero crash reports, zero machine identifiers, and embeds zero cloud AI SDKs. The visual editor performs a passive, anonymous, 24-hour cached version check against GitHub Releases (or an Enterprise-configured `UpdateFeedUrl`) only when opened interactively—never during headless CLI, `launch`, `sync`, or `tray`—and never auto-downloads or executes binaries. Air-gapped and GPO-managed environments can disable all update checks via `DisableUpdateCheck=1` (`HKLM`/`HKCU` GPO or `config.toml`).
 - **Signature preservation:** RdpCraft inspects `signature:s:` and `signscope:s:` before writing `.rdp` files and never silently strips or corrupts valid signatures without explicit user action or configured `rdpsign.exe` re-signing.
 - **Privacy scrubbing:** Any diagnostic export or clipboard prompt built by RdpCraft redacts hostnames, LAN IPs, usernames, domains, legacy `password 51` blobs, raw signatures, cert thumbprints, monitor serials/device paths, and local user paths.
 

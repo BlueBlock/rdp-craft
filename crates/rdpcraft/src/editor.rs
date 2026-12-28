@@ -24,6 +24,7 @@ use rdpcraft_win::launcher::{
     run_rdpsign, save_rdp_document,
 };
 use rdpcraft_win::paths::default_mstsc_rdp_path;
+use rdpcraft_win::update::{check_for_updates, open_release_url};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -38,6 +39,7 @@ const APP_JS: &str = include_str!("../ui/app.js");
 #[derive(Debug)]
 enum UserEvent {
     IpcMessage(String),
+    IpcResponse(String),
 }
 
 #[derive(Debug, Deserialize)]
@@ -298,6 +300,7 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     let html = build_bundled_html();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
+    let async_proxy = event_loop.create_proxy();
 
     let title = session.file_path.as_ref().map_or_else(
         || "RdpCraft — New .rdp File".to_owned(),
@@ -347,11 +350,17 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::IpcMessage(raw)) => {
-                let response = handle_ipc_request(&mut session, &raw, hwnd_raw);
-                if let Ok(json_str) = serde_json::to_string(&response) {
+                if let Some(response) =
+                    handle_ipc_request(&mut session, &raw, hwnd_raw, &async_proxy)
+                    && let Ok(json_str) = serde_json::to_string(&response)
+                {
                     let script = format!("window.__rdpcraftReceive({json_str});");
                     let _ = webview.evaluate_script(&script);
                 }
+            }
+            Event::UserEvent(UserEvent::IpcResponse(json_str)) => {
+                let script = format!("window.__rdpcraftReceive({json_str});");
+                let _ = webview.evaluate_script(&script);
             }
             _ => {}
         }
@@ -362,19 +371,43 @@ fn handle_ipc_request(
     session: &mut EditorSession,
     raw: &str,
     hwnd_raw: isize,
-) -> serde_json::Value {
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+) -> Option<serde_json::Value> {
     let req: IpcRequest = match serde_json::from_str(raw) {
         Ok(r) => r,
         Err(err) => {
-            return serde_json::json!({ "id": 0, "ok": false, "error": format!("Invalid IPC JSON: {err}") });
+            return Some(serde_json::json!({ "id": 0, "ok": false, "error": format!("Invalid IPC JSON: {err}") }));
         }
     };
 
+    // Run update checks on a detached worker thread so WinHTTP never blocks the WebView2 UI thread.
+    if req.action == "check_update" {
+        let force = req
+            .payload
+            .get("force")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        let policy = session.policy.clone();
+        let req_id = req.id;
+        let tx = proxy.clone();
+        std::thread::spawn(move || {
+            let res = check_for_updates(&policy, env!("CARGO_PKG_VERSION"), force);
+            let envelope = match serde_json::to_value(&res) {
+                Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),
+                Err(err) => serde_json::json!({ "id": req_id, "ok": false, "error": err.to_string() }),
+            };
+            if let Ok(json_str) = serde_json::to_string(&envelope) {
+                let _ = tx.send_event(UserEvent::IpcResponse(json_str));
+            }
+        });
+        return None;
+    }
+
     let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw);
-    match result {
+    Some(match result {
         Ok(data) => serde_json::json!({ "id": req.id, "ok": true, "data": data }),
         Err(error) => serde_json::json!({ "id": req.id, "ok": false, "error": error }),
-    }
+    })
 }
 
 fn dispatch_action(
@@ -403,27 +436,7 @@ fn dispatch_action(
             session.displays = enumerate_displays().map_err(|e| e.to_string())?;
             Ok(serde_json::json!({ "displays": session.displays }))
         }
-        "analyze" => {
-            let entries: Vec<UiEntry> = serde_json::from_value(
-                payload.get("entries").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
-            )
-            .map_err(|e| format!("invalid entries payload: {e}"))?;
-            session.apply_ui_entries(&entries);
-            let lint = lint_document(&session.current_doc, Some(&session.displays), &session.policy);
-            let diffs = session
-                .original_doc
-                .as_ref()
-                .map_or_else(Vec::new, |orig| orig.diff(&session.current_doc));
-            let scrubbed_report =
-                build_scrubbed_report(&session.current_doc, &lint, Some(&session.displays));
-            let signature: UiSignature = session.current_doc.signature_info().into();
-            Ok(serde_json::json!({
-                "lint": lint,
-                "diffs": diffs,
-                "scrubbed_report": scrubbed_report,
-                "signature": signature,
-            }))
-        }
+        "analyze" => handle_analyze_action(session, payload),
         "new_document" => {
             session.file_path = None;
             session.original_doc = None;
@@ -444,20 +457,7 @@ fn dispatch_action(
             serde_json::to_value(session.build_dto()).map_err(|e| e.to_string())
         }
         "save" | "save_and_launch" => handle_save_action(session, payload, action == "save_and_launch"),
-        "resign_now" => {
-            let Some(path) = session.file_path.clone() else {
-                return Err("Save the .rdp file first before signing.".to_owned());
-            };
-            let Some(thumb) = session.policy.rdp_sign_cert_thumbprint.value.as_deref() else {
-                return Err("No RdpSignCertThumbprint configured.".to_owned());
-            };
-            run_rdpsign(&path, thumb)?;
-            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
-            let doc = RdpDocument::parse_bytes(&bytes).map_err(|e| e.to_string())?;
-            session.original_doc = Some(doc.clone());
-            session.current_doc = doc;
-            Ok(serde_json::json!({ "state": session.build_dto() }))
-        }
+        "resign_now" => handle_resign_now(session),
         "export_sidecar" => {
             let Some(path) = &session.file_path else {
                 return Err("Save the .rdp file first before exporting a portable sidecar.".to_owned());
@@ -475,8 +475,58 @@ fn dispatch_action(
                 "message": format!("Exported portable sidecar {}", sidecar_path.display()),
             }))
         }
+        "open_release_url" => {
+            let url = payload
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "missing release URL".to_owned())?;
+            open_release_url(url, &session.policy)?;
+            Ok(serde_json::json!({ "ok": true }))
+        }
         _ => Err(format!("Unknown IPC action '{action}'")),
     }
+}
+
+fn handle_analyze_action(
+    session: &mut EditorSession,
+    payload: &serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let entries: Vec<UiEntry> = serde_json::from_value(
+        payload
+            .get("entries")
+            .cloned()
+            .unwrap_or(serde_json::Value::Array(Vec::new())),
+    )
+    .map_err(|e| format!("invalid entries payload: {e}"))?;
+    session.apply_ui_entries(&entries);
+    let lint = lint_document(&session.current_doc, Some(&session.displays), &session.policy);
+    let diffs = session
+        .original_doc
+        .as_ref()
+        .map_or_else(Vec::new, |orig| orig.diff(&session.current_doc));
+    let scrubbed_report = build_scrubbed_report(&session.current_doc, &lint, Some(&session.displays));
+    let signature: UiSignature = session.current_doc.signature_info().into();
+    Ok(serde_json::json!({
+        "lint": lint,
+        "diffs": diffs,
+        "scrubbed_report": scrubbed_report,
+        "signature": signature,
+    }))
+}
+
+fn handle_resign_now(session: &mut EditorSession) -> Result<serde_json::Value, String> {
+    let Some(path) = session.file_path.clone() else {
+        return Err("Save the .rdp file first before signing.".to_owned());
+    };
+    let Some(thumb) = session.policy.rdp_sign_cert_thumbprint.value.as_deref() else {
+        return Err("No RdpSignCertThumbprint configured.".to_owned());
+    };
+    run_rdpsign(&path, thumb)?;
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    let doc = RdpDocument::parse_bytes(&bytes).map_err(|e| e.to_string())?;
+    session.original_doc = Some(doc.clone());
+    session.current_doc = doc;
+    Ok(serde_json::json!({ "state": session.build_dto() }))
 }
 
 fn handle_save_action(

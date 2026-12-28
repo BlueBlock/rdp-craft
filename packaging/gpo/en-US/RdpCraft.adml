@@ -113,6 +113,20 @@ If you disable or do not configure this policy setting, RdpCraft defaults to "in
       <string id="LogLevel_Info">Info (default operational events)</string>
       <string id="LogLevel_Warn">Warn (warnings and errors only)</string>
       <string id="LogLevel_Error">Error (errors only)</string>
+
+      <string id="DisableUpdateCheck_Name">Disable in-app update notifications and checks</string>
+      <string id="DisableUpdateCheck_Explain">Disables RdpCraft's passive 24-hour cached update check when the visual editor opens, hides the "Check for Updates" UI link, and blocks "rdpcraft update".
+
+Note: RdpCraft never downloads or installs updates automatically and never performs update checks during headless CLI, launch, sync, or tray execution. Enable this policy for air-gapped networks or endpoints updated strictly via Intune, SCCM, or AD GPO Software Installation.
+
+If you disable or do not configure this policy setting, RdpCraft performs an anonymous, zero-telemetry GET against GitHub Releases (or the custom UpdateFeedUrl) at most once every 24 hours when the editor opens.</string>
+
+      <string id="UpdateFeedUrl_Name">Custom internal update feed URL</string>
+      <string id="UpdateFeedUrl_Explain">Overrides the default GitHub Releases API endpoint with an internal corporate JSON manifest URL (for example: https://updates.corp.example/rdpcraft/latest.json).
+
+Expected JSON keys: "version" (required SemVer), "release_url" (optional link opened when the user clicks Open Release Page), "winget_id" (optional), and "notes_summary" (optional short summary). Native Windows WinHTTP is used, so corporate proxies and internal ADCS Trusted Root certificates are honored automatically.
+
+If you disable or do not configure this policy setting, RdpCraft queries the public GitHub Releases API (unless DisableUpdateCheck is enabled).</string>
     </stringTable>
 
     <presentationTable>
@@ -145,6 +159,12 @@ If you disable or do not configure this policy setting, RdpCraft defaults to "in
 
       <presentation id="LogLevel_Pres">
         <dropdownList refId="LogLevel_Enum" noSort="true" defaultItem="1">Minimum log level:</dropdownList>
+      </presentation>
+
+      <presentation id="UpdateFeedUrl_Pres">
+        <textBox refId="UpdateFeedUrl_Text">
+          <label>Internal update feed JSON URL (https://...):</label>
+        </textBox>
       </presentation>
     </presentationTable>
   </resources>

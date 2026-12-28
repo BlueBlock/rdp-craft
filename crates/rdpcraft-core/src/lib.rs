@@ -10,3 +10,4 @@ pub mod policy;
 pub mod rdp;
 pub mod redact;
 pub mod schema;
+pub mod update;

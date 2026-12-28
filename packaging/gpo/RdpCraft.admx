@@ -227,5 +227,36 @@
         </enum>
       </elements>
     </policy>
+
+    <!-- 13. DisableUpdateCheck (REG_DWORD) -->
+    <policy name="DisableUpdateCheck"
+            class="Both"
+            displayName="$(string.DisableUpdateCheck_Name)"
+            explainText="$(string.DisableUpdateCheck_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="DisableUpdateCheck">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 14. UpdateFeedUrl (REG_SZ) -->
+    <policy name="UpdateFeedUrl"
+            class="Both"
+            displayName="$(string.UpdateFeedUrl_Name)"
+            explainText="$(string.UpdateFeedUrl_Explain)"
+            presentation="$(presentation.UpdateFeedUrl_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <text id="UpdateFeedUrl_Text" valueName="UpdateFeedUrl" required="true" maxLength="1024" />
+      </elements>
+    </policy>
   </policies>
 </policyDefinitions>

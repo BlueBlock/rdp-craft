@@ -94,6 +94,8 @@
   let windowMode = "fullscreen";
   let fallbackRule = "primary_only";
   let isDirty = false;
+  let updateStatus = null;
+  let updateChecking = false;
   let pendingRequests = new Map();
   let nextReqId = 1;
 
@@ -350,9 +352,132 @@
     const disableAi = Boolean(state.policy?.disable_ai_prompt_copy?.value);
     document.getElementById("btn-copy-ai-prompt").classList.toggle("hidden", disableAi);
 
+    const disableUpdate = Boolean(state.policy?.disable_update_check?.value);
+    document.getElementById("btn-check-updates").classList.toggle("hidden", disableUpdate);
+    renderUpdateUi();
+
     document.getElementById("host-mode-note").textContent = isNativeHost
       ? `v${state.app_version}`
       : `v${state.app_version} · Standalone Preview Fixture`;
+  }
+
+  function renderUpdateUi() {
+    const disableUpdate = Boolean(state?.policy?.disable_update_check?.value);
+    const badge = document.getElementById("update-badge");
+    if (disableUpdate || !updateStatus || !updateStatus.update_available) {
+      badge.classList.add("hidden");
+    } else {
+      badge.textContent = `Update: v${updateStatus.latest_version}`;
+      badge.title = `RdpCraft v${updateStatus.latest_version} is available — click for release link & upgrade command`;
+      badge.classList.remove("hidden");
+    }
+
+    const curEl = document.getElementById("update-current-ver");
+    const latEl = document.getElementById("update-latest-ver");
+    const srcEl = document.getElementById("update-source-label");
+    const pillEl = document.getElementById("update-status-pill");
+    const notesEl = document.getElementById("update-notes-box");
+    const wgBox = document.getElementById("update-winget-box");
+    const wgCmd = document.getElementById("update-winget-cmd");
+    const openBtn = document.getElementById("btn-open-release");
+    const recheckBtn = document.getElementById("btn-recheck-updates");
+
+    curEl.textContent = `v${(state && state.app_version) || "0.1.0"}`;
+    recheckBtn.disabled = updateChecking || disableUpdate;
+    recheckBtn.textContent = updateChecking ? "Checking…" : "Check Now";
+
+    if (disableUpdate) {
+      pillEl.textContent = "Disabled by Policy";
+      pillEl.className = "pill pill-neutral";
+      latEl.textContent = "—";
+      srcEl.textContent = "Disabled (GPO)";
+      notesEl.classList.add("hidden");
+      wgBox.classList.add("hidden");
+      openBtn.classList.add("hidden");
+      return;
+    }
+
+    if (updateChecking && !updateStatus) {
+      pillEl.textContent = "Checking…";
+      pillEl.className = "pill pill-info";
+      latEl.textContent = "…";
+      return;
+    }
+
+    if (!updateStatus) {
+      pillEl.textContent = "Not Checked";
+      pillEl.className = "pill pill-neutral";
+      latEl.textContent = "—";
+      return;
+    }
+
+    const customUrl = updateStatus.is_custom_feed ? updateStatus.feed_url : null;
+    if (customUrl) {
+      try {
+        srcEl.textContent = `Enterprise (${new URL(customUrl).host})`;
+      } catch {
+        srcEl.textContent = "Enterprise Feed";
+      }
+    } else {
+      srcEl.textContent = updateStatus.from_cache ? "GitHub Releases (cached)" : "GitHub Releases";
+    }
+
+    if (updateStatus.status === "update_available") {
+      pillEl.textContent = `Update Available`;
+      pillEl.className = "pill pill-info";
+      latEl.textContent = `v${updateStatus.latest_version}`;
+    } else if (updateStatus.status === "up_to_date") {
+      pillEl.textContent = "Up to Date";
+      pillEl.className = "pill pill-ok";
+      latEl.textContent = `v${updateStatus.latest_version || state.app_version}`;
+    } else {
+      pillEl.textContent = "Unavailable";
+      pillEl.className = "pill pill-warn";
+      latEl.textContent = "—";
+    }
+
+    if (updateStatus.error) {
+      notesEl.textContent = updateStatus.error;
+      notesEl.classList.remove("hidden");
+    } else if (updateStatus.notes_summary) {
+      notesEl.textContent = updateStatus.notes_summary;
+      notesEl.classList.remove("hidden");
+    } else {
+      notesEl.classList.add("hidden");
+    }
+
+    if (updateStatus.winget_command && updateStatus.update_available) {
+      wgCmd.textContent = updateStatus.winget_command;
+      wgBox.classList.remove("hidden");
+    } else {
+      wgBox.classList.add("hidden");
+    }
+
+    openBtn.classList.toggle("hidden", !updateStatus.release_url);
+  }
+
+  async function runUpdateCheck(force) {
+    if (updateChecking || Boolean(state?.policy?.disable_update_check?.value)) return;
+    updateChecking = true;
+    renderUpdateUi();
+    try {
+      const res = await callHost("check_update", { force: Boolean(force) });
+      updateStatus = res;
+      if (force && res && res.status === "up_to_date") {
+        document.getElementById("update-copy-status").textContent = "You are on the latest release.";
+      }
+    } catch (err) {
+      updateStatus = {
+        status: "error",
+        update_available: false,
+        feed_url: "",
+        is_custom_feed: false,
+        error: err.message,
+      };
+    } finally {
+      updateChecking = false;
+      renderUpdateUi();
+    }
   }
 
   function renderMonitorCanvas() {
@@ -1111,6 +1236,36 @@
     document.getElementById("btn-open-guide").addEventListener("click", () => {
       document.getElementById("guide-modal").classList.remove("hidden");
     });
+    document.getElementById("update-badge").addEventListener("click", () => {
+      document.getElementById("update-copy-status").textContent = "";
+      document.getElementById("update-modal").classList.remove("hidden");
+      renderUpdateUi();
+    });
+    document.getElementById("btn-check-updates").addEventListener("click", () => {
+      document.getElementById("update-copy-status").textContent = "";
+      document.getElementById("update-modal").classList.remove("hidden");
+      if (!updateStatus) runUpdateCheck(false);
+      else renderUpdateUi();
+    });
+    document.getElementById("btn-recheck-updates").addEventListener("click", () => {
+      document.getElementById("update-copy-status").textContent = "";
+      runUpdateCheck(true);
+    });
+    document.getElementById("btn-copy-winget").addEventListener("click", async () => {
+      const cmd = document.getElementById("update-winget-cmd").textContent.trim();
+      if (!cmd) return;
+      await navigator.clipboard.writeText(cmd);
+      document.getElementById("update-copy-status").textContent = "Copied WinGet upgrade command to clipboard.";
+    });
+    document.getElementById("btn-open-release").addEventListener("click", async () => {
+      const url = updateStatus && updateStatus.release_url;
+      if (!url) return;
+      try {
+        await callHost("open_release_url", { url });
+      } catch (err) {
+        showToast(err.message, "danger");
+      }
+    });
 
     document.querySelectorAll(".drawer-close, .modal-close").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1388,6 +1543,8 @@
           require_signed_rdp: { value: false, source: "default", locked: false },
           display_keys_only: { value: false, source: "default", locked: false },
           disable_ai_prompt_copy: { value: false, source: "default", locked: false },
+          disable_update_check: { value: false, source: "default", locked: false },
+          update_feed_url: { value: null, source: "default", locked: false },
         },
         binding: { window_mode: "fullscreen", fallback: "all_external" },
       };
@@ -1417,6 +1574,39 @@
     if (action === "export_sidecar") return { message: "Exported prod-jump01.rdp.toml (preview)." };
     if (action === "save" || action === "save_and_launch") return { message: "Saved cleanly (preview).", state };
     if (action === "new_document") return mockHostCall("init", {});
+    if (action === "check_update") {
+      const params = new URLSearchParams(window.location.search);
+      const mockVer = params.get("mockUpdate");
+      if (mockVer) {
+        return {
+          status: "update_available",
+          current_version: "0.1.0",
+          latest_version: mockVer,
+          update_available: true,
+          release_url: `https://github.com/BlueBlock/rdp-craft/releases/tag/v${mockVer}`,
+          winget_command: "winget upgrade BlueBlock.RdpCraft",
+          feed_url: "https://api.github.com/repos/BlueBlock/rdp-craft/releases/latest",
+          is_custom_feed: false,
+          notes_summary: "Preview update notification fixture.",
+          from_cache: false,
+        };
+      }
+      return {
+        status: "up_to_date",
+        current_version: "0.1.0",
+        latest_version: "0.1.0",
+        update_available: false,
+        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.0",
+        winget_command: "winget upgrade BlueBlock.RdpCraft",
+        feed_url: "https://api.github.com/repos/BlueBlock/rdp-craft/releases/latest",
+        is_custom_feed: false,
+        from_cache: true,
+      };
+    }
+    if (action === "open_release_url") {
+      if (payload && payload.url) window.open(payload.url, "_blank", "noopener,noreferrer");
+      return { ok: true };
+    }
     return null;
   }
 
@@ -1435,6 +1625,11 @@
     state = await callHost("init");
     applyInitialSelection();
     renderAll();
+
+    // Non-blocking passive update check on editor open (24h cached; skipped when disabled by GPO)
+    if (!state?.policy?.disable_update_check?.value) {
+      runUpdateCheck(false);
+    }
   }
 
   boot().catch((err) => {

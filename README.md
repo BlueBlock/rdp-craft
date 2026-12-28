@@ -17,7 +17,7 @@
 - **Lightweight pure-Win32 tray watcher (`rdpcraft tray`):** Handles DisplayPort wake / sleep / dock monitor shuffles (`WM_DISPLAYCHANGE` + `WM_POWERBROADCAST` settle debounce), auto-syncs watched `.rdp` folders, snaps drifted single-monitor `mstsc.exe` (`TscShellContainerClass`) windows back (leaving seamless `RAIL_WINDOW` RemoteApps untouched), and offers 1-click multi-monitor seamless reconnect.
 - **Enterprise & GPO ready (zero custom admin backend):** WiX `.msi` for silent AD GPO Software Installation (`msiexec /qn`), Full & Sparse `.msix` templates, self-contained `HKLM` + `HKCU` Group Policy `.admx`/`.adml` templates, cert-rotation-safe `rdpsign.exe` support (April 2026 KB5083769 / KB5082200), optional scrubbed Windows Application Event Log audit events, and `rdpcraft doctor --json` for Intune Proactive Remediations.
 - **First-class CLI (`--json`, `--dry-run`, exit codes `0`/`1`/`2`):** Paired with a tiny `rdpcraft.com` console shim so PowerShell, CMD, Intune scripts, and agent shells get native stdout/stderr piping while GUI/Explorer/tray launches never flash a console window.
-- **Privacy & stewardship:** 100% local, zero telemetry/phone-home, zero cloud AI SDKs or API keys, zero credential storage (Windows Credential Manager stays authoritative), zero third-party CDNs. See [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
+- **Privacy & stewardship:** 100% local `.rdp` editing, zero telemetry/analytics, zero cloud AI SDKs or API keys, zero credential storage (Windows Credential Manager stays authoritative), zero third-party CDNs, and a passive, notify-only 24h cached update badge in the editor (never runs in CLI/`launch`/`tray`; fully disableable via GPO `DisableUpdateCheck=1` or redirected to an internal server via `UpdateFeedUrl`). See [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
 
 ---
 
@@ -115,6 +115,24 @@ Download `RdpCraft-GPO-Templates.zip` from GitHub Releases (or copy from [`packa
 | `DisableAiPromptCopy` | `REG_DWORD` | Hide the local clipboard *Copy AI Prompt* button in the UI and disable `rdpcraft inspect --ai-prompt` |
 | `AuditEventLogEnabled` | `REG_DWORD` | Write scrubbed zero-secret operational events (source `RdpCraft`) to the Windows Application Event Log (WEF/EDR/SIEM ready) |
 | `LogLevel` | `REG_SZ` | Minimum audit verbosity (`debug`, `info`, `warn`, `error`) |
+| `DisableUpdateCheck` | `REG_DWORD` | Disable the passive 24h editor update check, hide *Check for Updates*, and block `rdpcraft update` (recommended for air-gapped or Intune/SCCM-managed fleets) |
+| `UpdateFeedUrl` | `REG_SZ` | Override the default GitHub Releases check with an internal corporate JSON manifest URL (honors corporate proxies & ADCS Trusted Roots via native WinHTTP) |
+
+<details>
+  <summary>Custom Enterprise <code>UpdateFeedUrl</code> JSON manifest format</summary>
+
+Host a static UTF-8 JSON file on any internal HTTPS server (e.g., `https://updates.example.invalid/rdpcraft/latest.json`) and point `UpdateFeedUrl` at it via GPO. RdpCraft never auto-downloads or executes installers from the feed—it only compares SemVer and displays a calm update badge with your internal release link:
+
+```json
+{
+  "version": "0.2.0",
+  "release_url": "https://updates.example.invalid/rdpcraft/v0.2.0",
+  "winget_id": "BlueBlock.RdpCraft",
+  "notes_summary": "Approved internal release — deploy via Software Center or Intune."
+}
+```
+
+</details>
 
 Verify effective policy and endpoint readiness anytime (ideal for Intune Proactive Remediations):
 
@@ -150,6 +168,7 @@ Every read/lint/sync/diagnostic command supports `--json` and deterministic exit
 | `rdpcraft shell-menu uninstall [--mode all\|sparse\|classic] [--scope user\|machine] [--dry-run] [--json]` | Remove selected `.rdp` context menu registrations |
 | `rdpcraft policy [--json]` | Show effective Computer (`HKLM`), User (`HKCU`), and local policy values with source provenance and lock status |
 | `rdpcraft doctor [--json]` | Run read-only endpoint readiness probes (`mstsc.exe`, `rdpsign.exe`, WebView2 runtime, displays, GPO validity, signing cert store, shell menu) |
+| `rdpcraft update [--cached] [--json]` | Check GitHub Releases (or GPO `UpdateFeedUrl`) for a newer version; exits `0` up-to-date, `1` update available, `2` error or disabled by GPO |
 
 ### Visual Editor Keyboard Shortcuts
 
@@ -179,9 +198,9 @@ Security & safety rules:
 
 Exact RdpCraft deployment modes & CLI surface:
 - Modes: (1) Full MSIX (`RdpCraft-<ver>-x64.msix`, `Add-AppxPackage` / `Add-AppxProvisionedPackage`), (2) Enterprise WiX MSI (`msiexec /i RdpCraft-<ver>-x64.msi /qn`) + BYOC Sparse MSIX (`rdpcraft shell-menu install --mode sparse --cert-thumbprint <hex>` | `--self-sign` | `--dev-mode` or `packaging/msix/Build-Msix.ps1`), (3) Portable ZIP (`rdpcraft shell-menu install --mode classic --scope user`).
-- Core CLI commands: `rdpcraft displays --json`, `rdpcraft inspect <file.rdp> --scrub`, `rdpcraft lint <file.rdp> --json`, `rdpcraft launch <file.rdp> --dry-run --json`, `rdpcraft sync --dry-run --json`, `rdpcraft policy --json`, `rdpcraft doctor --json`, `rdpcraft shell-menu status --json`.
+- Core CLI commands: `rdpcraft displays --json`, `rdpcraft inspect <file.rdp> --scrub`, `rdpcraft lint <file.rdp> --json`, `rdpcraft launch <file.rdp> --dry-run --json`, `rdpcraft sync --dry-run --json`, `rdpcraft policy --json`, `rdpcraft doctor --json`, `rdpcraft update --json`, `rdpcraft shell-menu status --json`.
 - Exact GPO registry path (`HKLM\Software\Policies\RdpCraft` > `HKCU\Software\Policies\RdpCraft`) and ADMX/ADML value names:
-  `RdpSignCertThumbprint` (REG_SZ), `AllowedSigningThumbprints` (REG_MULTI_SZ), `RequireSignedRdp` (REG_DWORD), `DisplayKeysOnly` (REG_DWORD), `EnforcedRdpKeys` (REG_MULTI_SZ), `DefaultTemplatePath` (REG_SZ), `WatchedDirectories` (REG_MULTI_SZ), `TrayAutoStart` (REG_DWORD), `DisableLiveWindowMove` (REG_DWORD), `DisableAiPromptCopy` (REG_DWORD), `AuditEventLogEnabled` (REG_DWORD), `LogLevel` (REG_SZ: `debug`|`info`|`warn`|`error`).
+  `RdpSignCertThumbprint` (REG_SZ), `AllowedSigningThumbprints` (REG_MULTI_SZ), `RequireSignedRdp` (REG_DWORD), `DisplayKeysOnly` (REG_DWORD), `EnforcedRdpKeys` (REG_MULTI_SZ), `DefaultTemplatePath` (REG_SZ), `WatchedDirectories` (REG_MULTI_SZ), `TrayAutoStart` (REG_DWORD), `DisableLiveWindowMove` (REG_DWORD), `DisableAiPromptCopy` (REG_DWORD), `AuditEventLogEnabled` (REG_DWORD), `LogLevel` (REG_SZ: `debug`|`info`|`warn`|`error`), `DisableUpdateCheck` (REG_DWORD), `UpdateFeedUrl` (REG_SZ).
 - Core `.rdp` keys: `use multimon`, `selectedmonitors`, `winposstr`, `screen mode id`, `desktopwidth`, `desktopheight`, `smart sizing`, `dynamic resolution`, `desktopscalefactor`, `drivestoredirect`, `redirectclipboard`, `keyboardhook`, `enablecredsspsupport`, `remoteapplicationmode`, `remoteapplicationprogram`, `signscope`.
 
 My environment (fill in briefly before sending):

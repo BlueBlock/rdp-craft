@@ -15,4 +15,5 @@ pub mod paths;
 pub mod shell_menu;
 pub mod sync;
 pub mod tray;
+pub mod update;
 pub mod windows_rdp;

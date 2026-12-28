@@ -41,3 +41,15 @@ pub fn system32_exe(name: &str) -> PathBuf {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
     PathBuf::from(root).join("System32").join(name)
 }
+
+/// Path to the 24-hour update check cache (`%LOCALAPPDATA%\RdpCraft\update-cache.json`).
+pub fn update_cache_path() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return PathBuf::from(local)
+            .join("RdpCraft")
+            .join("update-cache.json");
+    }
+    PathBuf::from(".rdpcraft-cache").join("update-cache.json")
+}

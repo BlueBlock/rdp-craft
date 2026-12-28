@@ -13,7 +13,7 @@
 | `crates/rdpcraft` | Main `rdpcraft.exe` binary (`1.9 MB` release): `clap` CLI (`displays`, `inspect`, `lint`, `launch`, `edit`, `new`, `sign`, `sync`, `tray`, `sessions`, `reanchor`, `shell-menu`, `policy`, `doctor`), on-demand `wry` WebView2 offline editor (`crates/rdpcraft/ui/*`), and pure-Win32 tray watcher | Windows |
 | `crates/rdpcraft-shim` | Tiny console-subsystem `rdpcraft.com` shim paired with GUI-subsystem `rdpcraft.exe` so PowerShell/CMD/agent stdout piping works without flashing a console box on GUI/Explorer launches | Windows |
 | `crates/rdpcraft-shell-ext` | Native `cdylib` COM DLL (`rdpcraft_shell_ext.dll`) implementing `IExplorerCommand` + `IEnumExplorerCommand` for Windows 11 top-level `.rdp` cascading context menu (`RdpCraft ▸`) | Windows |
-| `packaging/gpo` | Self-contained Enterprise GPO `RdpCraft.admx` + `en-US/RdpCraft.adml` (Computer `HKLM` & User `HKCU`, all 12 v1 policies) + `Test-GpoTemplates.ps1` validator | Windows / Intune |
+| `packaging/gpo` | Self-contained Enterprise GPO `RdpCraft.admx` + `en-US/RdpCraft.adml` (Computer `HKLM` & User `HKCU`, all 14 policies) + `Test-GpoTemplates.ps1` validator | Windows / Intune |
 | `packaging/wix` | WiX v5/v6/v7 `.wxs` + `Build-Msi.ps1` for silent AD GPO `.msi` installation (`msiexec /qn`), classic `HKLM` `.rdp` cascading menu, and system `PATH` | Windows |
 | `packaging/msix` & `packaging/assets` | Shared `AppxManifest.template.xml`, `Build-Msix.ps1` (Full & Sparse `.msix` with auto-templated cert `Publisher`), and generated `RdpCraft` brand PNG/ICO icons (embedded into `rdpcraft-win`) | Windows |
 

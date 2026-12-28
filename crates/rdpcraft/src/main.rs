@@ -32,6 +32,7 @@ use rdpcraft_win::shell_menu::{
 };
 use rdpcraft_win::sync::sync_watched_rdp_files;
 use rdpcraft_win::tray::run_tray_watcher;
+use rdpcraft_win::update::check_for_updates;
 use rdpcraft_win::windows_rdp::{inspect_active_rdp_sessions, reanchor_sessions};
 use serde::Serialize;
 
@@ -163,6 +164,15 @@ enum Commands {
     },
     /// Run endpoint readiness checks for helpdesk troubleshooting and Intune Proactive Remediations.
     Doctor {
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check GitHub Releases (or GPO `UpdateFeedUrl`) for a newer version of `RdpCraft`.
+    Update {
+        /// Allow returning the local 24-hour cached result instead of querying the feed live.
+        #[arg(long)]
+        cached: bool,
         /// Output structured JSON.
         #[arg(long)]
         json: bool,
@@ -308,6 +318,7 @@ fn main() -> ExitCode {
         Some(Commands::ShellMenu { action }) => cmd_shell_menu(action),
         Some(Commands::Policy { json }) => cmd_policy(json),
         Some(Commands::Doctor { json }) => cmd_doctor(json),
+        Some(Commands::Update { cached, json }) => cmd_update(cached, json),
     };
 
     ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(2))
@@ -1000,6 +1011,16 @@ fn cmd_policy(json: bool) -> i32 {
             "  LogLevel                 = {} ({:?}, locked={})",
             e.log_level.value, e.log_level.source, e.log_level.locked
         );
+        println!(
+            "  DisableUpdateCheck       = {} ({:?}, locked={})",
+            e.disable_update_check.value,
+            e.disable_update_check.source,
+            e.disable_update_check.locked
+        );
+        println!(
+            "  UpdateFeedUrl            = {:?} ({:?}, locked={})",
+            e.update_feed_url.value, e.update_feed_url.source, e.update_feed_url.locked
+        );
     }
 
     0
@@ -1021,6 +1042,56 @@ fn cmd_doctor(json: bool) -> i32 {
     }
 
     report.exit_code()
+}
+
+fn cmd_update(cached: bool, json: bool) -> i32 {
+    let policy = load_effective_policy().effective;
+    let res = check_for_updates(&policy, env!("CARGO_PKG_VERSION"), !cached);
+
+    if json {
+        print_json(&res);
+    } else {
+        match res.status {
+            rdpcraft_core::update::UpdateStatusKind::UpToDate => {
+                println!(
+                    "RdpCraft v{} is up to date (latest: v{}{}).",
+                    res.current_version,
+                    res.latest_version.as_deref().unwrap_or(&res.current_version),
+                    if res.from_cache { ", cached" } else { "" }
+                );
+            }
+            rdpcraft_core::update::UpdateStatusKind::UpdateAvailable => {
+                println!(
+                    "Update available: v{} -> v{} ({})",
+                    res.current_version,
+                    res.latest_version.as_deref().unwrap_or("unknown"),
+                    if res.is_custom_feed {
+                        "custom Enterprise feed"
+                    } else {
+                        "GitHub Releases"
+                    }
+                );
+                if let Some(url) = &res.release_url {
+                    println!("  Release: {url}");
+                }
+                if let Some(cmd) = &res.winget_command {
+                    println!("  Upgrade: {cmd}");
+                }
+                if let Some(notes) = &res.notes_summary {
+                    println!("  Summary: {notes}");
+                }
+            }
+            rdpcraft_core::update::UpdateStatusKind::DisabledByPolicy
+            | rdpcraft_core::update::UpdateStatusKind::Error => {
+                eprintln!(
+                    "error: {}",
+                    res.error.as_deref().unwrap_or("update check failed")
+                );
+            }
+        }
+    }
+
+    res.exit_code()
 }
 
 fn load_rdp(path: &Path) -> Result<RdpDocument, String> {
