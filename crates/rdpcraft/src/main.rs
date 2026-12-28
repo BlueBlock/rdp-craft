@@ -22,6 +22,11 @@ use rdpcraft_core::redact::{build_ai_prompt, build_scrubbed_report};
 use rdpcraft_win::displays::enumerate_displays;
 use rdpcraft_win::doctor::run_doctor;
 use rdpcraft_win::gpo::{load_bindings_store, load_effective_policy, load_sidecar_binding};
+use rdpcraft_win::paths::system32_exe;
+use rdpcraft_win::shell_menu::{
+    MenuScope, SparseInstallOptions, default_sparse_stage_dir, install_classic_menu,
+    install_sparse_menu, shell_menu_status, uninstall_shell_menu,
+};
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
@@ -79,6 +84,27 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Open an `.rdp` file in the `RdpCraft` editor (`WebView2` UI arrives in Slice 3).
+    Edit {
+        /// Path to the .rdp file.
+        file: PathBuf,
+    },
+    /// Sign or re-sign an `.rdp` file via Windows `rdpsign.exe`.
+    Sign {
+        /// Path to the .rdp file.
+        file: PathBuf,
+        /// Override certificate thumbprint (otherwise uses GPO / user `RdpSignCertThumbprint`).
+        #[arg(long)]
+        thumbprint: Option<String>,
+        /// Print the signing command without modifying the file.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Manage Windows 11 top-level (Sparse/MSIX) and classic `.rdp` File Explorer context menus.
+    ShellMenu {
+        #[command(subcommand)]
+        action: ShellMenuCommands,
+    },
     /// Inspect effective Computer (HKLM) and User (HKCU) GPO policies and source precedence.
     Policy {
         /// Output structured JSON.
@@ -87,6 +113,89 @@ enum Commands {
     },
     /// Run endpoint readiness checks for helpdesk troubleshooting and Intune Proactive Remediations.
     Doctor {
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ShellMenuModeArg {
+    Sparse,
+    Classic,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ShellUninstallModeArg {
+    All,
+    Sparse,
+    Classic,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ScopeArg {
+    User,
+    Machine,
+}
+
+impl From<ScopeArg> for MenuScope {
+    fn from(value: ScopeArg) -> Self {
+        match value {
+            ScopeArg::User => Self::User,
+            ScopeArg::Machine => Self::Machine,
+        }
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum ShellMenuCommands {
+    /// Inspect Win11 top-level MSIX/Sparse and classic `HKCU`/`HKLM` registration status.
+    Status {
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register the `RdpCraft` context menu on `.rdp` files.
+    Install {
+        /// Registration mode: `sparse` (Win11 top-level) or `classic` (Win10 / Win11 overflow).
+        #[arg(long, value_enum, default_value_t = ShellMenuModeArg::Sparse)]
+        mode: ShellMenuModeArg,
+        /// Register loose sparse manifest in Windows Developer Mode (zero cert required).
+        #[arg(long)]
+        dev_mode: bool,
+        /// Pack and sign sparse MSIX using a local per-machine self-signed Code Signing cert.
+        #[arg(long)]
+        self_sign: bool,
+        /// Pack and sign sparse MSIX using an existing corporate/PKI certificate thumbprint.
+        #[arg(long)]
+        cert_thumbprint: Option<String>,
+        /// Registry scope for `--mode classic` (`user` = `HKCU`, `machine` = `HKLM`).
+        #[arg(long, value_enum, default_value_t = ScopeArg::User)]
+        scope: ScopeArg,
+        /// Directory containing `rdpcraft.exe` and `rdpcraft_shell_ext.dll` (defaults to current exe dir).
+        #[arg(long)]
+        bin_dir: Option<PathBuf>,
+        /// Directory used to stage sparse manifest/assets/MSIX.
+        #[arg(long)]
+        stage_dir: Option<PathBuf>,
+        /// Preview steps without modifying the system.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove `RdpCraft` context menu registrations.
+    Uninstall {
+        /// Which registration(s) to remove.
+        #[arg(long, value_enum, default_value_t = ShellUninstallModeArg::All)]
+        mode: ShellUninstallModeArg,
+        /// Registry scope for classic removal (`user` = `HKCU`, `machine` = `HKLM`).
+        #[arg(long, value_enum, default_value_t = ScopeArg::User)]
+        scope: ScopeArg,
+        /// Preview steps without modifying the system.
+        #[arg(long)]
+        dry_run: bool,
         /// Output structured JSON.
         #[arg(long)]
         json: bool,
@@ -125,6 +234,13 @@ fn main() -> ExitCode {
             dry_run,
             json,
         } => cmd_launch(&file, dry_run, json),
+        Commands::Edit { file } => cmd_edit(&file),
+        Commands::Sign {
+            file,
+            thumbprint,
+            dry_run,
+        } => cmd_sign(&file, thumbprint.as_deref(), dry_run),
+        Commands::ShellMenu { action } => cmd_shell_menu(action),
         Commands::Policy { json } => cmd_policy(json),
         Commands::Doctor { json } => cmd_doctor(json),
     };
@@ -440,6 +556,202 @@ fn cmd_launch(path: &Path, dry_run: bool, json: bool) -> i32 {
     }
 
     0
+}
+
+fn cmd_edit(path: &Path) -> i32 {
+    eprintln!(
+        "WebView2 editor UI arrives in Slice 3. Target file received: {}",
+        path.display()
+    );
+    0
+}
+
+fn cmd_sign(path: &Path, thumbprint_override: Option<&str>, dry_run: bool) -> i32 {
+    let policy = load_effective_policy().effective;
+    let thumb = if policy.rdp_sign_cert_thumbprint.locked {
+        policy.rdp_sign_cert_thumbprint.value
+    } else {
+        thumbprint_override
+            .map(rdpcraft_core::policy::normalize_thumbprint)
+            .or(policy.rdp_sign_cert_thumbprint.value)
+    };
+
+    let Some(thumbprint) = thumb else {
+        eprintln!(
+            "error: no signing certificate thumbprint configured (pass --thumbprint <sha256> or set RdpSignCertThumbprint)."
+        );
+        return 2;
+    };
+
+    let rdpsign = system32_exe("rdpsign.exe");
+    if !rdpsign.is_file() {
+        eprintln!("error: rdpsign.exe not found at {}", rdpsign.display());
+        return 2;
+    }
+
+    if dry_run {
+        println!(
+            "Dry-run: \"{}\" /v /sha256 {} \"{}\"",
+            rdpsign.display(),
+            thumbprint,
+            path.display()
+        );
+        return 0;
+    }
+
+    match std::process::Command::new(&rdpsign)
+        .args(["/v", "/sha256", &thumbprint])
+        .arg(path)
+        .status()
+    {
+        Ok(status) if status.success() => {
+            println!("Signed {} cleanly with rdpsign.exe.", path.display());
+            0
+        }
+        Ok(status) => {
+            eprintln!(
+                "error: rdpsign.exe exited with code {}",
+                status.code().unwrap_or(2)
+            );
+            2
+        }
+        Err(err) => {
+            eprintln!("error: failed to run rdpsign.exe: {err}");
+            2
+        }
+    }
+}
+
+fn cmd_shell_menu(action: ShellMenuCommands) -> i32 {
+    match action {
+        ShellMenuCommands::Status { json } => {
+            print_shell_menu_status(&shell_menu_status(), json);
+            0
+        }
+        ShellMenuCommands::Install {
+            mode,
+            dev_mode,
+            self_sign,
+            cert_thumbprint,
+            scope,
+            bin_dir,
+            stage_dir,
+            dry_run,
+            json,
+        } => {
+            let Ok(current_exe) = std::env::current_exe() else {
+                eprintln!("error: unable to resolve current executable");
+                return 2;
+            };
+            let resolved_bin_dir = bin_dir
+                .or_else(|| current_exe.parent().map(Path::to_path_buf))
+                .unwrap_or_else(|| PathBuf::from("."));
+
+            let res = match mode {
+                ShellMenuModeArg::Classic => {
+                    let include_sign = load_effective_policy()
+                        .effective
+                        .rdp_sign_cert_thumbprint
+                        .value
+                        .is_some();
+                    install_classic_menu(
+                        scope.into(),
+                        &resolved_bin_dir.join("rdpcraft.exe"),
+                        include_sign,
+                        dry_run,
+                    )
+                }
+                ShellMenuModeArg::Sparse => install_sparse_menu(&SparseInstallOptions {
+                    bin_dir: resolved_bin_dir,
+                    stage_dir: stage_dir.unwrap_or_else(default_sparse_stage_dir),
+                    dev_mode,
+                    self_sign,
+                    cert_thumbprint,
+                    dry_run,
+                }),
+            };
+            print_shell_menu_result(res, json)
+        }
+        ShellMenuCommands::Uninstall {
+            mode,
+            scope,
+            dry_run,
+            json,
+        } => {
+            let (rm_sparse, rm_classic) = match mode {
+                ShellUninstallModeArg::All => (true, true),
+                ShellUninstallModeArg::Sparse => (true, false),
+                ShellUninstallModeArg::Classic => (false, true),
+            };
+            print_shell_menu_result(
+                uninstall_shell_menu(rm_sparse, rm_classic, scope.into(), dry_run),
+                json,
+            )
+        }
+    }
+}
+
+fn print_shell_menu_status(st: &rdpcraft_win::shell_menu::ShellMenuStatus, json: bool) {
+    if json {
+        print_json(st);
+        return;
+    }
+    println!("RdpCraft Shell Context Menu Status:");
+    println!(
+        "  Win11 top-level (MSIX/Sparse): {}",
+        if st.win11_top_level.installed {
+            format!(
+                "INSTALLED ({}, sig={}, dev_mode={})",
+                st.win11_top_level
+                    .package_full_name
+                    .as_deref()
+                    .unwrap_or("BlueBlock.RdpCraft"),
+                st.win11_top_level
+                    .signature_kind
+                    .as_deref()
+                    .unwrap_or("unknown"),
+                st.win11_top_level.is_development_mode
+            )
+        } else {
+            "not installed".to_owned()
+        }
+    );
+    if let Some(loc) = &st.win11_top_level.install_location {
+        println!("    install_location: {loc}");
+    }
+    println!(
+        "  Classic menu (HKCU / HKLM):    {} / {}",
+        st.classic_hkcu_registered, st.classic_hklm_registered
+    );
+    println!("  Windows Developer Mode:        {}", st.developer_mode_enabled);
+    println!(
+        "  Windows SDK makeappx / signtool: {} / {}",
+        st.makeappx_path.as_deref().unwrap_or("not found"),
+        st.signtool_path.as_deref().unwrap_or("not found")
+    );
+}
+
+fn print_shell_menu_result(
+    res: Result<rdpcraft_win::shell_menu::ShellMenuActionResult, String>,
+    json: bool,
+) -> i32 {
+    match res {
+        Ok(out) => {
+            if json {
+                print_json(&out);
+            } else {
+                println!("{} [{}]", out.message, out.mode);
+                for step in &out.steps {
+                    println!("  - {step}");
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            2
+        }
+    }
 }
 
 #[derive(Serialize)]

@@ -2,7 +2,7 @@
 
 **Windows `.rdp` file editor, drift-proof monitor anchor, Win11 top-level context menu, and zero-backend Enterprise GPO launcher** — built in Rust.
 
-> **Status:** Active v1 development (Slice 1: Core, Win32 Display Engine, and CLI). See [docs/v1-spec.md](docs/v1-spec.md).
+> **Status:** Active v1 development (Slices 1–2 complete: Core, Win32 Display Engine, CLI, and Win11 Top-Level Context Menu). See [docs/v1-spec.md](docs/v1-spec.md).
 
 ## Highlights
 
@@ -12,7 +12,7 @@
 - **Enterprise & GPO ready (zero admin backend):** `HKLM` / `HKCU` Group Policy precedence, cert-rotation-safe `rdpsign.exe` verification, and deterministic exit codes (`0` clean, `1` warning/drift, `2` error).
 - **Privacy & stewardship:** 100% local, zero telemetry, zero credential storage (Windows Credential Manager stays authoritative), zero third-party CDNs. See [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
 
-## Quick CLI Usage (Slice 1)
+## Quick CLI Usage (Slices 1–2)
 
 ```powershell
 # Inspect live physical displays, EDID/device paths, DPI, and predicted mstsc /l IDs
@@ -24,6 +24,13 @@ rdpcraft inspect .\server.rdp --json
 
 # Lint an .rdp file against live displays and active GPO policies
 rdpcraft lint .\server.rdp --json
+
+# Register Windows 11 top-level cascading context menu on .rdp files
+rdpcraft shell-menu install --mode sparse --dev-mode          # Developer Mode (no cert)
+rdpcraft shell-menu install --mode sparse --self-sign         # Personal local self-signed cert
+rdpcraft shell-menu install --mode sparse --cert-thumbprint <THUMBPRINT> # Enterprise PKI / ADCS
+rdpcraft shell-menu install --mode classic --scope user       # Zero-admin HKCU fallback
+rdpcraft shell-menu status --json
 
 # Inspect effective HKLM / HKCU GPO policies and run endpoint health checks
 rdpcraft policy --json

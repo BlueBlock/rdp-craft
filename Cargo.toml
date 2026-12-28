@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/rdpcraft-core",
     "crates/rdpcraft-win",
+    "crates/rdpcraft-shell-ext",
     "crates/rdpcraft",
     "crates/rdpcraft-shim",
 ]

@@ -12,7 +12,8 @@
 | `crates/rdpcraft-win` | Win32 bindings via `windows` crate: `QueryDisplayConfig` (CCD) + `EnumDisplayMonitors` mapped to `mstsc /l` indices, `HKLM`/`HKCU` GPO policy registry reader, Cert Store + WebView2 doctor probes, tray/window management (Slice 4) | Windows (`x86_64-pc-windows-msvc`) |
 | `crates/rdpcraft` | Main `rdpcraft.exe` binary: `clap` CLI (`displays`, `inspect`, `lint`, `policy`, `doctor`, plus Slice 2–4 `shell-menu`/`edit`/`launch`/`sign`/`sync`/`tray`) | Windows |
 | `crates/rdpcraft-shim` | Tiny console-subsystem `rdpcraft.com` shim paired with GUI-subsystem `rdpcraft.exe` so PowerShell/CMD/agent stdout piping works without flashing a console box on GUI/Explorer launches | Windows |
-| `crates/rdpcraft-shell-ext` | *(Slice 2)* Native `cdylib` COM DLL implementing `IExplorerCommand` + `IEnumExplorerCommand` for Windows 11 top-level `.rdp` context menu | Windows |
+| `crates/rdpcraft-shell-ext` | Native `cdylib` COM DLL (`rdpcraft_shell_ext.dll`) implementing `IExplorerCommand` + `IEnumExplorerCommand` for Windows 11 top-level `.rdp` cascading context menu (`RdpCraft ▸`) | Windows |
+| `packaging/msix` & `packaging/assets` | Sparse/Full `AppxManifest.template.xml` and generated `RdpCraft` brand PNG/ICO icons (embedded into `rdpcraft-win`) | Windows |
 
 ## Key Invariants
 

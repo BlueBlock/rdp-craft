@@ -8,3 +8,4 @@ pub mod displays;
 pub mod doctor;
 pub mod gpo;
 pub mod paths;
+pub mod shell_menu;

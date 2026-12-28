@@ -1,0 +1,31 @@
+[package]
+name = "rdpcraft-shell-ext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Native Windows 11 top-level File Explorer IExplorerCommand COM shell extension for .rdp files"
+
+[lib]
+name = "rdpcraft_shell_ext"
+crate-type = ["cdylib"]
+
+[dependencies]
+rdpcraft-win = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+windows-core = "0.101"
+
+[lints]
+workspace = true

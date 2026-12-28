@@ -375,76 +375,38 @@ fn check_signing_cert_present(_thumbprint_hex: &str) -> DoctorCheck {
     }
 }
 
-#[cfg(windows)]
 fn check_shell_menu_status() -> DoctorCheck {
-    use windows::Win32::Foundation::ERROR_SUCCESS;
-    use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
-    };
-    use windows::core::PCWSTR;
-
-    use crate::gpo::to_wide_null;
-
-    let key_path = to_wide_null(r"Software\Classes\RDP.File\shell\RdpCraft");
-    let mut hkey = HKEY::default();
-    let hkcu_ok = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key_path.as_ptr()),
-            Some(0),
-            KEY_READ,
-            &raw mut hkey,
-        )
-    } == ERROR_SUCCESS;
-    if hkcu_ok {
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
+    let st = crate::shell_menu::shell_menu_status();
+    let mut parts = Vec::new();
+    if st.win11_top_level.installed {
+        let kind = st
+            .win11_top_level
+            .signature_kind
+            .as_deref()
+            .unwrap_or("unknown");
+        parts.push(format!("Win11 top-level MSIX/Sparse ({kind})"));
+    }
+    if st.classic_hklm_registered {
+        parts.push("Classic HKLM".to_owned());
+    }
+    if st.classic_hkcu_registered {
+        parts.push("Classic HKCU".to_owned());
     }
 
-    let hklm_ok = unsafe {
-        RegOpenKeyExW(
-            HKEY_LOCAL_MACHINE,
-            PCWSTR(key_path.as_ptr()),
-            Some(0),
-            KEY_READ,
-            &raw mut hkey,
-        )
-    } == ERROR_SUCCESS;
-    if hklm_ok {
-        unsafe {
-            let _ = RegCloseKey(hkey);
-        }
-    }
-
-    if hklm_ok || hkcu_ok {
+    if parts.is_empty() {
         DoctorCheck {
             id: "shell_menu".to_owned(),
             status: CheckStatus::Ok,
-            summary: format!(
-                "Classic .rdp context menu registered ({})",
-                if hklm_ok { "HKLM" } else { "HKCU" }
-            ),
+            summary: "Context menu not registered (run `rdpcraft shell-menu install`)".to_owned(),
             detail: None,
         }
     } else {
         DoctorCheck {
             id: "shell_menu".to_owned(),
             status: CheckStatus::Ok,
-            summary: "Context menu not registered yet (available via Slice 2 shell-menu setup)"
-                .to_owned(),
-            detail: None,
+            summary: format!("Context menu registered: {}", parts.join(" + ")),
+            detail: st.win11_top_level.package_full_name,
         }
-    }
-}
-
-#[cfg(not(windows))]
-fn check_shell_menu_status() -> DoctorCheck {
-    DoctorCheck {
-        id: "shell_menu".to_owned(),
-        status: CheckStatus::Ok,
-        summary: "Shell context menu check is Windows-only".to_owned(),
-        detail: None,
     }
 }
 

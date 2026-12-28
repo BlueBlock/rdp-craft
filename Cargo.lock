@@ -189,6 +189,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdpcraft-shell-ext"
+version = "0.1.0"
+dependencies = [
+ "rdpcraft-win",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "rdpcraft-shim"
 version = "0.1.0"
 
@@ -198,6 +207,7 @@ version = "0.1.0"
 dependencies = [
  "rdpcraft-core",
  "serde",
+ "serde_json",
  "thiserror",
  "toml",
  "windows",
