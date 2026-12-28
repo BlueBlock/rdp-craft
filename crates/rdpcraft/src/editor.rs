@@ -25,7 +25,7 @@ use rdpcraft_win::launcher::{
     pick_save_rdp_dialog, run_rdpsign, save_rdp_document, show_gui_error_if_no_console,
 };
 use rdpcraft_win::paths::{default_mstsc_rdp_path, webview2_data_dir};
-use rdpcraft_win::update::{check_for_updates, open_release_url};
+use rdpcraft_win::update::{check_for_updates, install_update, open_release_url};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -41,6 +41,7 @@ const APP_JS: &str = include_str!("../ui/app.js");
 enum UserEvent {
     IpcMessage(String),
     IpcResponse(String),
+    ExitForUpdate,
 }
 
 #[derive(Debug, Deserialize)]
@@ -368,7 +369,8 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => {
+            }
+            | Event::UserEvent(UserEvent::ExitForUpdate) => {
                 *control_flow = ControlFlow::Exit;
             }
             Event::UserEvent(UserEvent::IpcMessage(raw)) => {
@@ -410,7 +412,7 @@ fn handle_ipc_request(
         }
     };
 
-    // Run update checks on a detached worker thread so WinHTTP never blocks the WebView2 UI thread.
+    // Run update checks and downloads on a detached worker thread so WinHTTP never blocks WebView2.
     if req.action == "check_update" {
         let force = req
             .payload
@@ -428,6 +430,33 @@ fn handle_ipc_request(
             };
             if let Ok(json_str) = serde_json::to_string(&envelope) {
                 let _ = tx.send_event(UserEvent::IpcResponse(json_str));
+            }
+        });
+        return None;
+    }
+
+    if req.action == "install_update" {
+        let policy = session.policy.clone();
+        let req_id = req.id;
+        let tx = proxy.clone();
+        std::thread::spawn(move || {
+            let outcome = install_update(&policy, env!("CARGO_PKG_VERSION"), false);
+            let should_exit = outcome.as_ref().is_ok_and(|r| r.launched);
+            let envelope = match outcome {
+                Ok(res) => match serde_json::to_value(&res) {
+                    Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),
+                    Err(err) => serde_json::json!({ "id": req_id, "ok": false, "error": err.to_string() }),
+                },
+                Err(error) => serde_json::json!({ "id": req_id, "ok": false, "error": error }),
+            };
+            if let Ok(json_str) = serde_json::to_string(&envelope) {
+                let _ = tx.send_event(UserEvent::IpcResponse(json_str));
+            }
+            if should_exit {
+                // Brief pause so the modal shows the SHA-256 verified status before closing cleanly
+                // so Windows Installer replaces rdpcraft.exe with zero files-in-use prompts.
+                std::thread::sleep(std::time::Duration::from_millis(600));
+                let _ = tx.send_event(UserEvent::ExitForUpdate);
             }
         });
         return None;

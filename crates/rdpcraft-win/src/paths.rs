@@ -66,3 +66,13 @@ pub fn webview2_data_dir() -> PathBuf {
     }
     std::env::temp_dir().join("RdpCraft").join("WebView2")
 }
+
+/// Writable per-user directory for SHA-256 verified update installers (`%LOCALAPPDATA%\RdpCraft\updates`).
+pub fn updates_cache_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return PathBuf::from(local).join("RdpCraft").join("updates");
+    }
+    std::env::temp_dir().join("RdpCraft").join("updates")
+}

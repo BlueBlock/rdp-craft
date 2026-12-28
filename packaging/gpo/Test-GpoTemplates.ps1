@@ -76,7 +76,8 @@ $expectedValues = @(
     "AuditEventLogEnabled",
     "LogLevel",
     "DisableUpdateCheck",
-    "UpdateFeedUrl"
+    "UpdateFeedUrl",
+    "DisableSelfUpdate"
 )
 
 $categories = @($admx.SelectNodes("//p:categories/p:category", $ns) | ForEach-Object { $_.name })

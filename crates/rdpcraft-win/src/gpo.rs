@@ -148,6 +148,7 @@ fn read_gpo_layer(is_hklm: bool) -> PolicyLayer {
         audit_event_log_enabled: reg_read_bool(hkey, "AuditEventLogEnabled"),
         log_level: reg_read_string(hkey, "LogLevel"),
         disable_update_check: reg_read_bool(hkey, "DisableUpdateCheck"),
+        disable_self_update: reg_read_bool(hkey, "DisableSelfUpdate"),
         update_feed_url: reg_read_string(hkey, "UpdateFeedUrl"),
     };
 

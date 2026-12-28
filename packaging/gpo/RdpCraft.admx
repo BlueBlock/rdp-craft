@@ -258,5 +258,22 @@
         <text id="UpdateFeedUrl_Text" valueName="UpdateFeedUrl" required="true" maxLength="1024" />
       </elements>
     </policy>
+
+    <!-- 15. DisableSelfUpdate (REG_DWORD) -->
+    <policy name="DisableSelfUpdate"
+            class="Both"
+            displayName="$(string.DisableSelfUpdate_Name)"
+            explainText="$(string.DisableSelfUpdate_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="DisableSelfUpdate">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
   </policies>
 </policyDefinitions>

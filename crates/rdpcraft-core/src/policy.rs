@@ -73,6 +73,8 @@ pub struct PolicyLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disable_update_check: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_self_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_feed_url: Option<String>,
 }
 
@@ -92,6 +94,7 @@ pub struct EffectivePolicy {
     pub audit_event_log_enabled: PolicyValue<bool>,
     pub log_level: PolicyValue<String>,
     pub disable_update_check: PolicyValue<bool>,
+    pub disable_self_update: PolicyValue<bool>,
     pub update_feed_url: PolicyValue<Option<String>>,
 }
 
@@ -187,6 +190,12 @@ impl EffectivePolicy {
                 user.disable_update_check,
                 false,
             ),
+            disable_self_update: resolve_val(
+                hklm.disable_self_update,
+                hkcu.disable_self_update,
+                user.disable_self_update,
+                false,
+            ),
             update_feed_url: resolve_opt(
                 clean_opt_str(hklm.update_feed_url.as_deref()),
                 clean_opt_str(hkcu.update_feed_url.as_deref()),
@@ -210,6 +219,7 @@ impl EffectivePolicy {
             || self.audit_event_log_enabled.locked
             || self.log_level.locked
             || self.disable_update_check.locked
+            || self.disable_self_update.locked
             || self.update_feed_url.locked
     }
 }

@@ -245,12 +245,12 @@
         <button class="btn btn-ghost modal-close" data-close="update-modal" type="button">Close <kbd>Esc</kbd></button>
       </div>
 
-      <p class="muted-note">Passive check runs at most once every 24 hours when the editor opens (never during CLI, <code>launch</code>, or <code>tray</code>). Zero telemetry or machine IDs are sent. Managed via GPO <code>DisableUpdateCheck</code> and <code>UpdateFeedUrl</code>.</p>
+      <p class="muted-note">Passive check runs at most once every 24 hours when the editor opens (never during CLI, <code>launch</code>, or <code>tray</code>). Zero telemetry or machine IDs are sent. Opt-in installation verifies the MSI SHA-256 checksum before launching Windows Installer (UAC). Managed via GPO <code>DisableUpdateCheck</code>, <code>DisableSelfUpdate</code>, and <code>UpdateFeedUrl</code>.</p>
 
       <div class="update-summary-grid">
         <div class="update-stat">
           <span class="summary-label">Installed Version</span>
-          <strong id="update-current-ver">v0.1.0</strong>
+          <strong id="update-current-ver">v0.1.4</strong>
         </div>
         <div class="update-stat">
           <span class="summary-label">Latest Available</span>
@@ -263,11 +263,12 @@
       </div>
 
       <div id="update-notes-box" class="signscope-box hidden"></div>
+      <div id="update-policy-note" class="muted-note hidden"></div>
 
       <div id="update-winget-box" class="update-cmd-box hidden">
-        <span class="summary-label">Upgrade with WinGet</span>
+        <span class="summary-label">Upgrade via CLI or WinGet</span>
         <div class="update-cmd-row">
-          <code id="update-winget-cmd" class="summary-code">winget upgrade BlueBlock.RdpCraft</code>
+          <code id="update-winget-cmd" class="summary-code">rdpcraft update --install</code>
           <button id="btn-copy-winget" class="btn btn-secondary" type="button">Copy Command</button>
         </div>
       </div>
@@ -275,7 +276,8 @@
       <div id="update-copy-status" class="copy-status" role="status" aria-live="polite"></div>
 
       <div class="update-modal-actions">
-        <button id="btn-open-release" class="btn btn-primary hidden" type="button">Open Release Page ↗</button>
+        <button id="btn-install-update" class="btn btn-primary hidden" type="button">Install Update</button>
+        <button id="btn-open-release" class="btn btn-secondary hidden" type="button">Open Release Page ↗</button>
         <button id="btn-recheck-updates" class="btn btn-secondary" type="button">Check Now</button>
       </div>
     </div>

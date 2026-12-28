@@ -32,7 +32,7 @@ use rdpcraft_win::shell_menu::{
 };
 use rdpcraft_win::sync::sync_watched_rdp_files;
 use rdpcraft_win::tray::run_tray_watcher;
-use rdpcraft_win::update::check_for_updates;
+use rdpcraft_win::update::{check_for_updates, install_update};
 use rdpcraft_win::windows_rdp::{inspect_active_rdp_sessions, reanchor_sessions};
 use serde::Serialize;
 
@@ -168,11 +168,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Check GitHub Releases (or GPO `UpdateFeedUrl`) for a newer version of `RdpCraft`.
+    /// Check GitHub Releases (or GPO `UpdateFeedUrl`) for a newer version of `RdpCraft`, or install it.
     Update {
         /// Allow returning the local 24-hour cached result instead of querying the feed live.
         #[arg(long)]
         cached: bool,
+        /// Download the SHA-256 verified MSI installer and launch Windows Installer (`msiexec /qb`).
+        #[arg(long)]
+        install: bool,
+        /// Preview `--install` URL and expected SHA-256 checksum without downloading or launching `msiexec`.
+        #[arg(long)]
+        dry_run: bool,
         /// Output structured JSON.
         #[arg(long)]
         json: bool,
@@ -318,7 +324,18 @@ fn main() -> ExitCode {
         Some(Commands::ShellMenu { action }) => cmd_shell_menu(action),
         Some(Commands::Policy { json }) => cmd_policy(json),
         Some(Commands::Doctor { json }) => cmd_doctor(json),
-        Some(Commands::Update { cached, json }) => cmd_update(cached, json),
+        Some(Commands::Update {
+            cached,
+            install,
+            dry_run,
+            json,
+        }) => {
+            if install || dry_run {
+                cmd_update_install(dry_run, json)
+            } else {
+                cmd_update_check(cached, json)
+            }
+        }
     };
 
     ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(2))
@@ -1018,6 +1035,12 @@ fn cmd_policy(json: bool) -> i32 {
             e.disable_update_check.locked
         );
         println!(
+            "  DisableSelfUpdate        = {} ({:?}, locked={})",
+            e.disable_self_update.value,
+            e.disable_self_update.source,
+            e.disable_self_update.locked
+        );
+        println!(
             "  UpdateFeedUrl            = {:?} ({:?}, locked={})",
             e.update_feed_url.value, e.update_feed_url.source, e.update_feed_url.locked
         );
@@ -1044,7 +1067,38 @@ fn cmd_doctor(json: bool) -> i32 {
     report.exit_code()
 }
 
-fn cmd_update(cached: bool, json: bool) -> i32 {
+fn cmd_update_install(dry_run: bool, json: bool) -> i32 {
+    let policy = load_effective_policy().effective;
+    match install_update(&policy, env!("CARGO_PKG_VERSION"), dry_run) {
+        Ok(res) => {
+            if json {
+                print_json(&res);
+            } else {
+                println!("{}", res.message);
+                if !res.sha256.is_empty() {
+                    println!("  SHA-256: {}", res.sha256);
+                }
+                if let Some(path) = &res.msi_path {
+                    println!("  MSI:     {path}");
+                }
+                if let Some(log) = &res.msi_log_path {
+                    println!("  Log:     {log}");
+                }
+            }
+            0
+        }
+        Err(err) => {
+            if json {
+                print_json(&serde_json::json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("error: {err}");
+            }
+            2
+        }
+    }
+}
+
+fn cmd_update_check(cached: bool, json: bool) -> i32 {
     let policy = load_effective_policy().effective;
     let res = check_for_updates(&policy, env!("CARGO_PKG_VERSION"), !cached);
 
@@ -1071,11 +1125,14 @@ fn cmd_update(cached: bool, json: bool) -> i32 {
                         "GitHub Releases"
                     }
                 );
+                if res.self_update_supported {
+                    println!("  Install: rdpcraft update --install");
+                }
                 if let Some(url) = &res.release_url {
                     println!("  Release: {url}");
                 }
                 if let Some(cmd) = &res.winget_command {
-                    println!("  Upgrade: {cmd}");
+                    println!("  WinGet:  {cmd}");
                 }
                 if let Some(notes) = &res.notes_summary {
                     println!("  Summary: {notes}");

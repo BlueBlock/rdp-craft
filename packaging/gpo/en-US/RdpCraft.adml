@@ -115,18 +115,25 @@ If you disable or do not configure this policy setting, RdpCraft defaults to "in
       <string id="LogLevel_Error">Error (errors only)</string>
 
       <string id="DisableUpdateCheck_Name">Disable in-app update notifications and checks</string>
-      <string id="DisableUpdateCheck_Explain">Disables RdpCraft's passive 24-hour cached update check when the visual editor opens, hides the "Check for Updates" UI link, and blocks "rdpcraft update".
+      <string id="DisableUpdateCheck_Explain">Disables RdpCraft's passive 24-hour cached update check when the visual editor opens, hides the "Check for Updates" UI link, and blocks "rdpcraft update" (including "--install").
 
-Note: RdpCraft never downloads or installs updates automatically and never performs update checks during headless CLI, launch, sync, or tray execution. Enable this policy for air-gapped networks or endpoints updated strictly via Intune, SCCM, or AD GPO Software Installation.
+Note: RdpCraft never performs background auto-downloads or silent self-updates, and never checks for updates during headless CLI, launch, sync, or tray execution. Enable this policy for air-gapped networks or endpoints updated strictly via Intune, SCCM, or AD GPO Software Installation.
 
 If you disable or do not configure this policy setting, RdpCraft performs an anonymous, zero-telemetry GET against GitHub Releases (or the custom UpdateFeedUrl) at most once every 24 hours when the editor opens.</string>
 
       <string id="UpdateFeedUrl_Name">Custom internal update feed URL</string>
       <string id="UpdateFeedUrl_Explain">Overrides the default GitHub Releases API endpoint with an internal corporate JSON manifest URL (for example: https://updates.corp.example/rdpcraft/latest.json).
 
-Expected JSON keys: "version" (required SemVer), "release_url" (optional link opened when the user clicks Open Release Page), "winget_id" (optional), and "notes_summary" (optional short summary). Native Windows WinHTTP is used, so corporate proxies and internal ADCS Trusted Root certificates are honored automatically.
+Expected JSON keys: "version" (required SemVer), "release_url" (optional link opened when the user clicks Open Release Page), "msi_url" + "msi_sha256" (or "sha256sums_url") for opt-in SHA-256 verified MSI installation, "winget_id" (optional), and "notes_summary" (optional short summary). Native Windows WinHTTP is used, so corporate proxies and internal ADCS Trusted Root certificates are honored automatically.
 
 If you disable or do not configure this policy setting, RdpCraft queries the public GitHub Releases API (unless DisableUpdateCheck is enabled).</string>
+
+      <string id="DisableSelfUpdate_Name">Disable in-app and CLI MSI installer downloads</string>
+      <string id="DisableSelfUpdate_Explain">Disables the opt-in "Install Update" button in the RdpCraft update modal and blocks "rdpcraft update --install" while still allowing passive update notifications (unless DisableUpdateCheck is also enabled).
+
+Enable this policy when you want users to see when a newer release is available, or to consult an internal UpdateFeedUrl, while keeping software installation strictly controlled by Intune, SCCM, or AD GPO Software Installation.
+
+If you disable or do not configure this policy setting, users can opt in to download and launch the SHA-256 verified MSI installer (subject to standard Windows UAC elevation).</string>
     </stringTable>
 
     <presentationTable>

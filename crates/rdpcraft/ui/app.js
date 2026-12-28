@@ -96,6 +96,7 @@
   let isDirty = false;
   let updateStatus = null;
   let updateChecking = false;
+  let updateInstalling = false;
   let pendingRequests = new Map();
   let nextReqId = 1;
 
@@ -377,13 +378,15 @@
     const srcEl = document.getElementById("update-source-label");
     const pillEl = document.getElementById("update-status-pill");
     const notesEl = document.getElementById("update-notes-box");
+    const policyNoteEl = document.getElementById("update-policy-note");
     const wgBox = document.getElementById("update-winget-box");
     const wgCmd = document.getElementById("update-winget-cmd");
+    const installBtn = document.getElementById("btn-install-update");
     const openBtn = document.getElementById("btn-open-release");
     const recheckBtn = document.getElementById("btn-recheck-updates");
 
-    curEl.textContent = `v${(state && state.app_version) || "0.1.3"}`;
-    recheckBtn.disabled = updateChecking || disableUpdate;
+    curEl.textContent = `v${(state && state.app_version) || "0.1.4"}`;
+    recheckBtn.disabled = updateChecking || updateInstalling || disableUpdate;
     recheckBtn.textContent = updateChecking ? "Checking…" : "Check Now";
 
     if (disableUpdate) {
@@ -392,7 +395,9 @@
       latEl.textContent = "—";
       srcEl.textContent = "Disabled (GPO)";
       notesEl.classList.add("hidden");
+      policyNoteEl.classList.add("hidden");
       wgBox.classList.add("hidden");
+      installBtn.classList.add("hidden");
       openBtn.classList.add("hidden");
       return;
     }
@@ -401,6 +406,8 @@
       pillEl.textContent = "Checking…";
       pillEl.className = "pill pill-info";
       latEl.textContent = "…";
+      installBtn.classList.add("hidden");
+      policyNoteEl.classList.add("hidden");
       return;
     }
 
@@ -408,6 +415,8 @@
       pillEl.textContent = "Not Checked";
       pillEl.className = "pill pill-neutral";
       latEl.textContent = "—";
+      installBtn.classList.add("hidden");
+      policyNoteEl.classList.add("hidden");
       return;
     }
 
@@ -423,7 +432,7 @@
     }
 
     if (updateStatus.status === "update_available") {
-      pillEl.textContent = `Update Available`;
+      pillEl.textContent = "Update Available";
       pillEl.className = "pill pill-info";
       latEl.textContent = `v${updateStatus.latest_version}`;
     } else if (updateStatus.status === "up_to_date") {
@@ -446,14 +455,59 @@
       notesEl.classList.add("hidden");
     }
 
-    if (updateStatus.winget_command && updateStatus.update_available) {
-      wgCmd.textContent = updateStatus.winget_command;
-      wgBox.classList.remove("hidden");
+    const canSelfInstall = Boolean(
+      updateStatus.update_available &&
+      updateStatus.self_update_supported &&
+      !state?.policy?.disable_self_update?.value
+    );
+    installBtn.classList.toggle("hidden", !canSelfInstall);
+    installBtn.disabled = updateInstalling || updateChecking;
+    installBtn.textContent = updateInstalling
+      ? "Downloading & Verifying…"
+      : `Install Update (v${updateStatus.latest_version || ""})`;
+
+    if (updateStatus.update_available && !canSelfInstall && updateStatus.self_update_disabled_reason) {
+      policyNoteEl.textContent = updateStatus.self_update_disabled_reason;
+      policyNoteEl.classList.remove("hidden");
+    } else {
+      policyNoteEl.classList.add("hidden");
+    }
+
+    if (updateStatus.update_available) {
+      const cliCmd = canSelfInstall
+        ? "rdpcraft update --install"
+        : (updateStatus.winget_command || "");
+      if (cliCmd) {
+        wgCmd.textContent = cliCmd;
+        wgBox.classList.remove("hidden");
+      } else {
+        wgBox.classList.add("hidden");
+      }
     } else {
       wgBox.classList.add("hidden");
     }
 
     openBtn.classList.toggle("hidden", !updateStatus.release_url);
+    openBtn.className = canSelfInstall ? "btn btn-secondary" : "btn btn-primary";
+    openBtn.classList.toggle("hidden", !updateStatus.release_url);
+  }
+
+  async function runInstallUpdate() {
+    if (updateInstalling || updateChecking || !updateStatus || !updateStatus.update_available) return;
+    updateInstalling = true;
+    const statusEl = document.getElementById("update-copy-status");
+    statusEl.textContent = "Downloading MSI and verifying SHA-256 checksum…";
+    renderUpdateUi();
+    try {
+      const res = await callHost("install_update", {});
+      statusEl.textContent = (res && res.message) || "SHA-256 verified — launching Windows Installer…";
+      showToast(statusEl.textContent, "ok");
+    } catch (err) {
+      statusEl.textContent = `Update failed: ${err.message}`;
+      showToast(err.message, "danger");
+      updateInstalling = false;
+      renderUpdateUi();
+    }
   }
 
   async function runUpdateCheck(force) {
@@ -1255,7 +1309,10 @@
       const cmd = document.getElementById("update-winget-cmd").textContent.trim();
       if (!cmd) return;
       await navigator.clipboard.writeText(cmd);
-      document.getElementById("update-copy-status").textContent = "Copied WinGet upgrade command to clipboard.";
+      document.getElementById("update-copy-status").textContent = "Copied upgrade command to clipboard.";
+    });
+    document.getElementById("btn-install-update").addEventListener("click", () => {
+      runInstallUpdate();
     });
     document.getElementById("btn-open-release").addEventListener("click", async () => {
       const url = updateStatus && updateStatus.release_url;
@@ -1544,6 +1601,7 @@
           display_keys_only: { value: false, source: "default", locked: false },
           disable_ai_prompt_copy: { value: false, source: "default", locked: false },
           disable_update_check: { value: false, source: "default", locked: false },
+          disable_self_update: { value: false, source: "default", locked: false },
           update_feed_url: { value: null, source: "default", locked: false },
         },
         binding: { window_mode: "fullscreen", fallback: "all_external" },
@@ -1580,10 +1638,14 @@
       if (mockVer) {
         return {
           status: "update_available",
-          current_version: "0.1.0",
+          current_version: "0.1.4",
           latest_version: mockVer,
           update_available: true,
           release_url: `https://github.com/BlueBlock/rdp-craft/releases/tag/v${mockVer}`,
+          msi_download_url: `https://github.com/BlueBlock/rdp-craft/releases/download/v${mockVer}/RdpCraft-${mockVer}-x64.msi`,
+          msi_asset_name: `RdpCraft-${mockVer}-x64.msi`,
+          sha256sums_url: `https://github.com/BlueBlock/rdp-craft/releases/download/v${mockVer}/SHA256SUMS`,
+          self_update_supported: true,
           winget_command: "winget upgrade BlueBlock.RdpCraft",
           feed_url: "https://api.github.com/repos/BlueBlock/rdp-craft/releases/latest",
           is_custom_feed: false,
@@ -1593,14 +1655,27 @@
       }
       return {
         status: "up_to_date",
-        current_version: "0.1.0",
-        latest_version: "0.1.0",
+        current_version: "0.1.4",
+        latest_version: "0.1.4",
         update_available: false,
-        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.0",
+        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.4",
+        self_update_supported: true,
         winget_command: "winget upgrade BlueBlock.RdpCraft",
         feed_url: "https://api.github.com/repos/BlueBlock/rdp-craft/releases/latest",
         is_custom_feed: false,
         from_cache: true,
+      };
+    }
+    if (action === "install_update") {
+      return {
+        installed_from_version: "0.1.4",
+        target_version: (updateStatus && updateStatus.latest_version) || "0.2.0",
+        msi_asset_name: "RdpCraft-0.2.0-x64.msi",
+        msi_download_url: "https://github.com/BlueBlock/rdp-craft/releases/download/v0.2.0/RdpCraft-0.2.0-x64.msi",
+        sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        dry_run: true,
+        launched: false,
+        message: "SHA-256 verified (preview fixture — installer not launched in browser mock).",
       };
     }
     if (action === "open_release_url") {
