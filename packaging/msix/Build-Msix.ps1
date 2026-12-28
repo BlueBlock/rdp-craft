@@ -230,6 +230,10 @@ try {
     $manifest = $manifest.Replace("{{VERSION}}", $msixVersion)
     $manifest = $manifest.Replace("{{ARCH}}", $Arch)
     $manifest = $manifest.Replace("{{EXTERNAL_CONTENT_TAG}}", $extTag)
+    if ($Mode -eq "Full") {
+        # Full MSIX should appear in Windows Start Menu / All Apps (Sparse stays hidden to avoid duplicating MSI shortcut).
+        $manifest = $manifest -replace '\s*AppListEntry="none"', ''
+    }
     [System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $manifest, [System.Text.UTF8Encoding]::new($false))
 
     # Copy required MSIX visual assets
