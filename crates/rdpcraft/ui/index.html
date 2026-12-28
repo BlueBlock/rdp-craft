@@ -248,12 +248,12 @@
         <button class="btn btn-ghost modal-close" data-close="update-modal" type="button">Close <kbd>Esc</kbd></button>
       </div>
 
-      <p class="muted-note">Passive check runs at most once every 24 hours when the editor opens (never during CLI, <code>launch</code>, or <code>tray</code>). Zero telemetry or machine IDs are sent. Opt-in installation verifies the MSI SHA-256 checksum before launching Windows Installer (UAC). Managed via GPO <code>DisableUpdateCheck</code>, <code>DisableSelfUpdate</code>, and <code>UpdateFeedUrl</code>.</p>
+      <p class="muted-note">Passive check runs at most once every 24 hours when the editor opens (never during CLI, <code>launch</code>, or <code>tray</code>). Zero telemetry or machine IDs are sent. Opt-in installation verifies the MSI SHA-256 checksum, launches Windows Installer (UAC), and automatically reopens RdpCraft (and the Tray Watcher if running) once finished. Managed via GPO <code>DisableUpdateCheck</code>, <code>DisableSelfUpdate</code>, and <code>UpdateFeedUrl</code>.</p>
 
       <div class="update-summary-grid">
         <div class="update-stat">
           <span class="summary-label">Installed Version</span>
-          <strong id="update-current-ver">v0.1.7</strong>
+          <strong id="update-current-ver">v0.1.8</strong>
         </div>
         <div class="update-stat">
           <span class="summary-label">Latest Available</span>
@@ -266,6 +266,7 @@
       </div>
 
       <div id="update-notes-box" class="signscope-box hidden"></div>
+      <div id="update-dirty-warn" class="inline-alert alert-warn hidden" role="status">You have unsaved edits in the current <code>.rdp</code> file — save first so they aren't lost when RdpCraft restarts for the update.</div>
       <div id="update-policy-note" class="muted-note hidden"></div>
 
       <div id="update-winget-box" class="update-cmd-box hidden">

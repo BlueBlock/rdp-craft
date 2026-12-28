@@ -483,6 +483,12 @@ kbd {
   border-color: var(--danger-border);
 }
 
+.alert-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border-color: var(--warn-border);
+}
+
 .monitor-controls {
   padding: 8px 14px 14px;
   display: flex;

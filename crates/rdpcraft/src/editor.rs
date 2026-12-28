@@ -33,7 +33,9 @@ use rdpcraft_win::shell_menu::{
 use rdpcraft_win::tray::{
     set_tray_autostart, start_tray_background, stop_tray_background, tray_status,
 };
-use rdpcraft_win::update::{check_for_updates, install_update, open_release_url};
+use rdpcraft_win::update::{
+    UpdateRelaunchOptions, check_for_updates, install_update_with_options, open_release_url,
+};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -450,10 +452,19 @@ fn handle_ipc_request(
 
     if req.action == "install_update" {
         let policy = session.policy.clone();
+        let reopen_file = session.file_path.clone();
         let req_id = req.id;
         let tx = proxy.clone();
         std::thread::spawn(move || {
-            let outcome = install_update(&policy, env!("CARGO_PKG_VERSION"), false);
+            let outcome = install_update_with_options(
+                &policy,
+                env!("CARGO_PKG_VERSION"),
+                false,
+                &UpdateRelaunchOptions {
+                    relaunch_editor: true,
+                    reopen_file,
+                },
+            );
             let should_exit = outcome.as_ref().is_ok_and(|r| r.launched);
             let envelope = match outcome {
                 Ok(res) => match serde_json::to_value(&res) {

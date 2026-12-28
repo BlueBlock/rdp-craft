@@ -936,7 +936,7 @@ fn run_powershell_output(script: &str) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn encode_powershell_utf16le_base64(script: &str) -> String {
+pub(crate) fn encode_powershell_utf16le_base64(script: &str) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut bytes = Vec::with_capacity(script.len() * 2);
     for unit in script.encode_utf16() {
@@ -976,7 +976,7 @@ fn run_powershell_checked(script: &str) -> Result<String, String> {
     }
 }
 
-fn ps_single_quote(s: &str) -> String {
+pub(crate) fn ps_single_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "''"))
 }
 

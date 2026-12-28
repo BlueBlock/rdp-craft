@@ -14,7 +14,7 @@
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rdpcraft_core::policy::EffectivePolicy;
@@ -89,6 +89,15 @@ pub fn check_for_updates(
     }
 }
 
+/// Post-install lifecycle options when launching a verified MSI self-update.
+#[derive(Debug, Clone, Default)]
+pub struct UpdateRelaunchOptions {
+    /// Automatically reopen the visual editor after Windows Installer finishes.
+    pub relaunch_editor: bool,
+    /// Optional `.rdp` file path that was open in the editor so it reopens right back to it.
+    pub reopen_file: Option<PathBuf>,
+}
+
 /// Download the latest release's `.msi` installer, verify its SHA-256 digest natively via Windows
 /// CNG (`bcrypt.dll`), and launch `msiexec.exe /i <msi> /qb /norestart /L*v <log>` detached so
 /// `rdpcraft.exe` / `rdpcraft.com` exit immediately and release file handles in `Program Files`.
@@ -99,6 +108,22 @@ pub fn install_update(
     policy: &EffectivePolicy,
     current_version: &str,
     dry_run: bool,
+) -> Result<InstallUpdateResult, String> {
+    install_update_with_options(
+        policy,
+        current_version,
+        dry_run,
+        &UpdateRelaunchOptions::default(),
+    )
+}
+
+/// Variant of [`install_update`] that can automatically reopen the visual editor (and previously
+/// open `.rdp` file) and restore the background tray watcher once Windows Installer finishes.
+pub fn install_update_with_options(
+    policy: &EffectivePolicy,
+    current_version: &str,
+    dry_run: bool,
+    relaunch: &UpdateRelaunchOptions,
 ) -> Result<InstallUpdateResult, String> {
     if policy.disable_update_check.value {
         return Err(
@@ -196,6 +221,7 @@ pub fn install_update(
         &msi_url,
         &parsed_msi,
         &expected_sha256,
+        relaunch,
     )
 }
 
@@ -208,6 +234,7 @@ fn download_verify_and_launch_msi(
     msi_url: &str,
     parsed_msi: &ParsedHttpUrl,
     expected_sha256: &str,
+    relaunch: &UpdateRelaunchOptions,
 ) -> Result<InstallUpdateResult, String> {
     let updates_dir = updates_cache_dir();
     fs::create_dir_all(&updates_dir)
@@ -256,25 +283,26 @@ fn download_verify_and_launch_msi(
         let _ = fs::create_dir_all(parent);
     }
 
-    let msiexec = system32_exe("msiexec.exe");
-    crate::process::spawn_detached_no_inherit(
-        &msiexec,
-        &[
-            std::ffi::OsStr::new("/i"),
-            final_path.as_os_str(),
-            std::ffi::OsStr::new("/qb"),
-            std::ffi::OsStr::new("/norestart"),
-            std::ffi::OsStr::new("/L*v"),
-            msi_log.as_os_str(),
-        ],
-        false,
-    )
-    .map_err(|e| format!("failed to launch {}: {e}", msiexec.display()))?;
+    // Stop the resident tray watcher before msiexec starts so Program Files binaries are unlocked,
+    // then let the detached update helper restart it automatically once Windows Installer exits.
+    let tray_was_running = crate::tray::is_tray_running();
+    if tray_was_running {
+        let _ = crate::tray::stop_tray_background();
+    }
 
-    let message = format!(
-        "SHA-256 verified ({}). Launched Windows Installer for v{target_version} - exiting RdpCraft so files can be updated cleanly.",
-        &computed_sha256[..12]
-    );
+    launch_msi_with_relaunch_helper(&final_path, &msi_log, relaunch, tray_was_running)?;
+
+    let message = if relaunch.relaunch_editor {
+        format!(
+            "SHA-256 verified ({}). Launching Windows Installer for v{target_version} - RdpCraft will close and automatically reopen once the update finishes.",
+            &computed_sha256[..12]
+        )
+    } else {
+        format!(
+            "SHA-256 verified ({}). Launched Windows Installer for v{target_version} - exiting RdpCraft so files can be updated cleanly.",
+            &computed_sha256[..12]
+        )
+    };
 
     Ok(InstallUpdateResult {
         installed_from_version: current_version.to_owned(),
@@ -288,6 +316,130 @@ fn download_verify_and_launch_msi(
         launched: true,
         message,
     })
+}
+
+/// Launch Windows Installer through a hidden detached `System32` PowerShell waiter so the old
+/// `rdpcraft.exe` exits cleanly before MSI file replacement, the update cache resets on success,
+/// and the editor (with its previously open `.rdp` file) and/or tray watcher reopen automatically.
+fn launch_msi_with_relaunch_helper(
+    msi_path: &Path,
+    msi_log: &Path,
+    relaunch: &UpdateRelaunchOptions,
+    restart_tray: bool,
+) -> Result<(), String> {
+    let msiexec = system32_exe("msiexec.exe");
+
+    #[cfg(windows)]
+    {
+        let ps_exe = system32_exe(r"WindowsPowerShell\v1.0\powershell.exe");
+        if ps_exe.is_file() {
+            let orig_exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("rdpcraft.exe"));
+            let cache_path = update_cache_path();
+            let script = build_msi_update_helper_script(
+                std::process::id(),
+                &msiexec,
+                msi_path,
+                msi_log,
+                &cache_path,
+                &orig_exe,
+                relaunch,
+                restart_tray,
+            );
+            let encoded = crate::shell_menu::encode_powershell_utf16le_base64(&script);
+            let args = [
+                std::ffi::OsStr::new("-NoProfile"),
+                std::ffi::OsStr::new("-NonInteractive"),
+                std::ffi::OsStr::new("-WindowStyle"),
+                std::ffi::OsStr::new("Hidden"),
+                std::ffi::OsStr::new("-EncodedCommand"),
+                std::ffi::OsStr::new(&encoded),
+            ];
+            return crate::process::spawn_detached_no_inherit(&ps_exe, &args, true)
+                .map(|_| ())
+                .map_err(|e| format!("failed to launch update helper {}: {e}", ps_exe.display()));
+        }
+    }
+
+    #[cfg(not(windows))]
+    let _ = (relaunch, restart_tray);
+
+    crate::process::spawn_detached_no_inherit(
+        &msiexec,
+        &[
+            std::ffi::OsStr::new("/i"),
+            msi_path.as_os_str(),
+            std::ffi::OsStr::new("/qb"),
+            std::ffi::OsStr::new("/norestart"),
+            std::ffi::OsStr::new("/L*v"),
+            msi_log.as_os_str(),
+        ],
+        false,
+    )
+    .map(|_| ())
+    .map_err(|e| format!("failed to launch {}: {e}", msiexec.display()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_msi_update_helper_script(
+    wait_pid: u32,
+    msiexec: &Path,
+    msi_path: &Path,
+    msi_log: &Path,
+    cache_path: &Path,
+    orig_exe: &Path,
+    relaunch: &UpdateRelaunchOptions,
+    restart_tray: bool,
+) -> String {
+    use crate::shell_menu::ps_single_quote;
+
+    let clean_path = |p: &Path| p.display().to_string().replace('"', "");
+    let msiexec_q = ps_single_quote(&clean_path(msiexec));
+    let msi_q = ps_single_quote(&clean_path(msi_path));
+    let log_q = ps_single_quote(&clean_path(msi_log));
+    let cache_q = ps_single_quote(&clean_path(cache_path));
+    let orig_q = ps_single_quote(&clean_path(orig_exe));
+    let reopen_q = relaunch
+        .reopen_file
+        .as_deref()
+        .map_or_else(|| "''".to_owned(), |p| ps_single_quote(&clean_path(p)));
+    let relaunch_ed = if relaunch.relaunch_editor { "$true" } else { "$false" };
+    let relaunch_tr = if restart_tray { "$true" } else { "$false" };
+
+    format!(
+        "$ErrorActionPreference = 'SilentlyContinue'; \
+         try {{ Wait-Process -Id {wait_pid} -Timeout 15 -ErrorAction SilentlyContinue }} catch {{}}; \
+         Start-Sleep -Milliseconds 350; \
+         $msiexec = {msiexec_q}; \
+         $msiPath = {msi_q}; \
+         $logPath = {log_q}; \
+         $cachePath = {cache_q}; \
+         $origExe = {orig_q}; \
+         $reopenFile = {reopen_q}; \
+         $relaunchEditor = {relaunch_ed}; \
+         $restartTray = {relaunch_tr}; \
+         $exitCode = 1223; \
+         try {{ \
+           $p = Start-Process -FilePath $msiexec -ArgumentList \"/i `\"$msiPath`\" /qb /norestart /L*v `\"$logPath`\"\" -Wait -PassThru; \
+           if ($p) {{ $exitCode = $p.ExitCode }} \
+         }} catch {{ $exitCode = 1223 }}; \
+         $targetExe = $origExe; \
+         if ($exitCode -eq 0 -or $exitCode -eq 3010) {{ \
+           Remove-Item -LiteralPath $cachePath -Force -ErrorAction SilentlyContinue; \
+           $pfExe = Join-Path $env:ProgramFiles 'RdpCraft\\rdpcraft.exe'; \
+           if (Test-Path -LiteralPath $pfExe) {{ $targetExe = $pfExe }} \
+         }}; \
+         if (Test-Path -LiteralPath $targetExe) {{ \
+           $workDir = Split-Path -Parent $targetExe; \
+           if ($restartTray) {{ Start-Process -FilePath $targetExe -ArgumentList 'tray' -WorkingDirectory $workDir | Out-Null }}; \
+           if ($relaunchEditor) {{ \
+             if ($reopenFile -and (Test-Path -LiteralPath $reopenFile)) {{ \
+               Start-Process -FilePath $targetExe -ArgumentList \"edit `\"$reopenFile`\"\" -WorkingDirectory $workDir | Out-Null \
+             }} else {{ \
+               Start-Process -FilePath $targetExe -WorkingDirectory $workDir | Out-Null \
+             }} \
+           }} \
+         }}"
+    )
 }
 
 /// Safely open a validated release URL in the user's default browser via `ShellExecuteW`.
@@ -739,7 +891,9 @@ fn winhttp_download_and_sha256(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use super::CngSha256;
+    use std::path::{Path, PathBuf};
+
+    use super::{CngSha256, UpdateRelaunchOptions, build_msi_update_helper_script};
 
     #[test]
     fn cng_sha256_matches_nist_vector() {
@@ -750,5 +904,41 @@ mod tests {
             hex,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn msi_update_helper_script_escapes_paths_and_honors_relaunch_flags() {
+        let script = build_msi_update_helper_script(
+            4242,
+            Path::new(r"C:\Windows\System32\msiexec.exe"),
+            Path::new(r"C:\Users\O'Brien\AppData\Local\RdpCraft\updates\RdpCraft-0.1.8-x64.msi"),
+            Path::new(r"C:\Users\O'Brien\AppData\Local\RdpCraft\logs\msi-upgrade.log"),
+            Path::new(r"C:\Users\O'Brien\AppData\Local\RdpCraft\update-cache.json"),
+            Path::new(r"C:\Program Files\RdpCraft\rdpcraft.exe"),
+            &UpdateRelaunchOptions {
+                relaunch_editor: true,
+                reopen_file: Some(PathBuf::from(r"C:\Users\O'Brien\Desktop\prod 01.rdp")),
+            },
+            true,
+        );
+        assert!(script.contains("Wait-Process -Id 4242"));
+        assert!(script.contains("O''Brien"));
+        assert!(script.contains("$relaunchEditor = $true"));
+        assert!(script.contains("$restartTray = $true"));
+        assert!(script.contains("Remove-Item -LiteralPath $cachePath"));
+
+        let cli_script = build_msi_update_helper_script(
+            100,
+            Path::new(r"C:\Windows\System32\msiexec.exe"),
+            Path::new(r"C:\Temp\RdpCraft.msi"),
+            Path::new(r"C:\Temp\msi.log"),
+            Path::new(r"C:\Temp\cache.json"),
+            Path::new(r"C:\Program Files\RdpCraft\rdpcraft.exe"),
+            &UpdateRelaunchOptions::default(),
+            false,
+        );
+        assert!(cli_script.contains("$relaunchEditor = $false"));
+        assert!(cli_script.contains("$restartTray = $false"));
+        assert!(cli_script.contains("$reopenFile = ''"));
     }
 }

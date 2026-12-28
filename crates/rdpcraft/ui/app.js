@@ -467,6 +467,10 @@
       updateStatus.self_update_supported &&
       !state?.policy?.disable_self_update?.value
     );
+    const dirtyWarnEl = document.getElementById("update-dirty-warn");
+    if (dirtyWarnEl) {
+      dirtyWarnEl.classList.toggle("hidden", !(isDirty && canSelfInstall));
+    }
     installBtn.classList.toggle("hidden", !canSelfInstall);
     installBtn.disabled = updateInstalling || updateChecking;
     installBtn.textContent = updateInstalling
