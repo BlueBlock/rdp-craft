@@ -19,8 +19,8 @@
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <Icon Id="RdpCraftProductIcon" SourceFile="$(var.AssetsDir)\rdpcraft.ico" />
-    <Property Id="ARPPRODUCTICON" Value="RdpCraftProductIcon" />
+    <Icon Id="RdpCraft.exe" SourceFile="$(var.AssetsDir)\rdpcraft.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RdpCraft.exe" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/BlueBlock/rdp-craft" />
     <Property Id="ARPHELPLINK" Value="https://github.com/BlueBlock/rdp-craft/issues" />
     <Property Id="ARPNOMODIFY" Value="1" />
@@ -28,6 +28,8 @@
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="RdpCraft" />
     </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder" />
 
     <Feature Id="MainFeature" Title="RdpCraft" Level="1">
       <ComponentGroupRef Id="ProductBinaries" />
@@ -38,7 +40,16 @@
   <Fragment>
     <ComponentGroup Id="ProductBinaries" Directory="INSTALLFOLDER">
       <Component Id="RdpCraftExeComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4101">
-        <File Id="RdpCraftExe" Source="$(var.StageDir)\rdpcraft.exe" KeyPath="yes" />
+        <File Id="RdpCraftExe" Source="$(var.StageDir)\rdpcraft.exe" KeyPath="yes">
+          <Shortcut
+              Id="RdpCraftStartMenuShortcut"
+              Directory="ProgramMenuFolder"
+              Name="RdpCraft"
+              Description="Windows .rdp file editor, drift-proof monitor anchor, and Enterprise GPO launcher"
+              WorkingDirectory="INSTALLFOLDER"
+              Icon="RdpCraft.exe"
+              Advertise="yes" />
+        </File>
       </Component>
 
       <Component Id="RdpCraftComComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4102">

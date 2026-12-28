@@ -407,12 +407,33 @@ fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND) {
 
 #[cfg(windows)]
 fn load_tray_icon(exe_path: &std::path::Path) -> windows::Win32::UI::WindowsAndMessaging::HICON {
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_LOADFROMFILE, LoadIconW, LoadImageW,
+        GetSystemMetrics, HICON, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTCOLOR, LR_LOADFROMFILE,
+        LoadIconW, LoadImageW, SM_CXSMICON, SM_CYSMICON,
     };
     use windows::core::PCWSTR;
 
     use crate::gpo::to_wide_null;
+
+    let cx = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    let cy = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
+
+    // Prefer the embedded Win32 PE icon resource (ID 1) at exact DPI-scaled tray dimensions.
+    if let Ok(hmod) = unsafe { GetModuleHandleW(PCWSTR::null()) }
+        && let Ok(handle) = unsafe {
+            LoadImageW(
+                Some(hmod.into()),
+                PCWSTR(std::ptr::without_provenance::<u16>(1)),
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_DEFAULTCOLOR,
+            )
+        }
+    {
+        return HICON(handle.0);
+    }
 
     let ico_path = exe_path
         .parent()
@@ -430,9 +451,9 @@ fn load_tray_icon(exe_path: &std::path::Path) -> windows::Win32::UI::WindowsAndM
                 None,
                 PCWSTR(wide.as_ptr()),
                 IMAGE_ICON,
-                0,
-                0,
-                LR_LOADFROMFILE | LR_DEFAULTSIZE,
+                cx,
+                cy,
+                LR_LOADFROMFILE,
             )
         } {
             return HICON(handle.0);

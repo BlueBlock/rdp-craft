@@ -20,8 +20,8 @@ use rdpcraft_win::gpo::{
 };
 use rdpcraft_win::identify::flash_identify_overlays;
 use rdpcraft_win::launcher::{
-    apply_win11_window_chrome, launch_rdp_file, pick_open_rdp_dialog, pick_save_rdp_dialog,
-    run_rdpsign, save_rdp_document,
+    apply_win11_window_chrome, apply_window_icon, launch_rdp_file, pick_open_rdp_dialog,
+    pick_save_rdp_dialog, run_rdpsign, save_rdp_document,
 };
 use rdpcraft_win::paths::default_mstsc_rdp_path;
 use rdpcraft_win::update::{check_for_updates, open_release_url};
@@ -323,6 +323,7 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     let hwnd_raw = window_hwnd(&window);
     if hwnd_raw != 0 {
         apply_win11_window_chrome(hwnd_raw, true);
+        apply_window_icon(hwnd_raw);
     }
 
     let webview = match WebViewBuilder::new()

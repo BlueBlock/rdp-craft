@@ -313,6 +313,108 @@ pub fn apply_win11_window_chrome(hwnd_raw: isize, dark_mode: bool) {
     }
 }
 
+/// Apply the embedded `RdpCraft` Win32 PE icon resource (ID `1`, falling back to sibling
+/// `rdpcraft.ico`) to a window's titlebar (`ICON_SMALL`) and Taskbar / Alt+Tab (`ICON_BIG`).
+pub fn apply_window_icon(hwnd_raw: isize) {
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_LOADFROMFILE, LR_SHARED,
+            LoadImageW, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
+        };
+        use windows::core::PCWSTR;
+
+        let hwnd = HWND(hwnd_raw as *mut c_void);
+        let small_w = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+        let small_h = unsafe { GetSystemMetrics(SM_CYSMICON) }.max(16);
+        let big_w = unsafe { GetSystemMetrics(SM_CXICON) }.max(32);
+        let big_h = unsafe { GetSystemMetrics(SM_CYICON) }.max(32);
+
+        let mut hsmall = std::ptr::null_mut();
+        let mut hbig = std::ptr::null_mut();
+
+        if let Ok(hmod) = unsafe { GetModuleHandleW(PCWSTR::null()) } {
+            // Win32 MAKEINTRESOURCEW(1) passes integer resource ID 1 in the low word.
+            let res_id = PCWSTR(std::ptr::without_provenance::<u16>(1));
+            if let Ok(h) = unsafe {
+                LoadImageW(Some(hmod.into()), res_id, IMAGE_ICON, small_w, small_h, LR_SHARED)
+            } {
+                hsmall = h.0;
+            }
+            if let Ok(h) = unsafe {
+                LoadImageW(Some(hmod.into()), res_id, IMAGE_ICON, big_w, big_h, LR_SHARED)
+            } {
+                hbig = h.0;
+            }
+        }
+
+        if (hsmall.is_null() || hbig.is_null())
+            && let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && let Ok(ico_path) = crate::shell_menu::ensure_icon_file(dir)
+        {
+            let wide = crate::gpo::to_wide_null(&ico_path.display().to_string());
+            if hsmall.is_null()
+                && let Ok(h) = unsafe {
+                    LoadImageW(
+                        None,
+                        PCWSTR(wide.as_ptr()),
+                        IMAGE_ICON,
+                        small_w,
+                        small_h,
+                        LR_LOADFROMFILE,
+                    )
+                }
+            {
+                hsmall = h.0;
+            }
+            if hbig.is_null()
+                && let Ok(h) = unsafe {
+                    LoadImageW(
+                        None,
+                        PCWSTR(wide.as_ptr()),
+                        IMAGE_ICON,
+                        big_w,
+                        big_h,
+                        LR_LOADFROMFILE,
+                    )
+                }
+            {
+                hbig = h.0;
+            }
+        }
+
+        if !hsmall.is_null() {
+            unsafe {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(usize::try_from(ICON_SMALL).unwrap_or(0))),
+                    Some(LPARAM(hsmall as isize)),
+                );
+            }
+        }
+        if !hbig.is_null() {
+            unsafe {
+                let _ = SendMessageW(
+                    hwnd,
+                    WM_SETICON,
+                    Some(WPARAM(usize::try_from(ICON_BIG).unwrap_or(1))),
+                    Some(LPARAM(hbig as isize)),
+                );
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd_raw;
+    }
+}
+
 /// Native Win32 Open `.rdp` file dialog.
 pub fn pick_open_rdp_dialog() -> Option<PathBuf> {
     #[cfg(windows)]
