@@ -30,6 +30,9 @@ use rdpcraft_win::shell_menu::{
     MenuScope, SparseInstallOptions, default_sparse_stage_dir, install_classic_menu,
     install_sparse_menu, shell_menu_status, uninstall_shell_menu,
 };
+use rdpcraft_win::sync::sync_watched_rdp_files;
+use rdpcraft_win::tray::run_tray_watcher;
+use rdpcraft_win::windows_rdp::{inspect_active_rdp_sessions, reanchor_sessions};
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
@@ -107,6 +110,45 @@ enum Commands {
         /// Print the signing command without modifying the file.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Headless batch sync of watched and pinned `.rdp` files against live displays.
+    Sync {
+        /// Optional explicit directory (repeatable; otherwise uses GPO/user `WatchedDirectories`).
+        #[arg(long = "dir")]
+        dirs: Vec<PathBuf>,
+        /// Also include all `.rdp` files explicitly saved in `%APPDATA%\RdpCraft\bindings.toml`.
+        #[arg(long)]
+        include_bound: bool,
+        /// Preview proposed changes without writing `.rdp` files.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run the pure-Win32 system-tray watcher (`WM_DISPLAYCHANGE` + wake debounce, zero idle `WebView2`).
+    Tray {
+        /// Display settle debounce in milliseconds before auto-sync and snap-back.
+        #[arg(long, default_value_t = 2000)]
+        debounce_ms: u32,
+    },
+    /// Inspect live `mstsc.exe` (`TscShellContainerClass`) windows and check whether any drifted.
+    Sessions {
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Snap drifted single-monitor RDP windows back (or pass `--multi-monitor` for seamless reconnect).
+    Reanchor {
+        /// Also re-launch drifted multi-monitor fullscreen sessions to take them over on the right screens.
+        #[arg(long)]
+        multi_monitor: bool,
+        /// Preview actions without moving windows or launching `mstsc.exe`.
+        #[arg(long)]
+        dry_run: bool,
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
     },
     /// Manage Windows 11 top-level (Sparse/MSIX) and classic `.rdp` File Explorer context menus.
     ShellMenu {
@@ -250,6 +292,19 @@ fn main() -> ExitCode {
             thumbprint,
             dry_run,
         }) => cmd_sign(&file, thumbprint.as_deref(), dry_run),
+        Some(Commands::Sync {
+            dirs,
+            include_bound,
+            dry_run,
+            json,
+        }) => cmd_sync(&dirs, include_bound, dry_run, json),
+        Some(Commands::Tray { debounce_ms }) => cmd_tray(debounce_ms),
+        Some(Commands::Sessions { json }) => cmd_sessions(json),
+        Some(Commands::Reanchor {
+            multi_monitor,
+            dry_run,
+            json,
+        }) => cmd_reanchor(multi_monitor, dry_run, json),
         Some(Commands::ShellMenu { action }) => cmd_shell_menu(action),
         Some(Commands::Policy { json }) => cmd_policy(json),
         Some(Commands::Doctor { json }) => cmd_doctor(json),
@@ -629,6 +684,97 @@ fn cmd_sign(path: &Path, thumbprint_override: Option<&str>, dry_run: bool) -> i3
         }
         Err(err) => {
             eprintln!("error: failed to run rdpsign.exe: {err}");
+            2
+        }
+    }
+}
+
+fn cmd_sync(dirs: &[PathBuf], include_bound: bool, dry_run: bool, json: bool) -> i32 {
+    match sync_watched_rdp_files(dirs, include_bound, dry_run) {
+        Ok(report) => {
+            if json {
+                print_json(&report);
+            } else {
+                println!(
+                    "RdpCraft Sync (dry_run={}): scanned={}, updated={}, unchanged={}, skipped_signed={}, no_binding={}, errors={}",
+                    report.dry_run,
+                    report.scanned,
+                    report.updated,
+                    report.unchanged,
+                    report.skipped_signed,
+                    report.no_binding,
+                    report.errors
+                );
+                for item in &report.items {
+                    println!("  [{:?}] {}: {}", item.outcome, item.path, item.detail);
+                }
+            }
+            report.exit_code()
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            2
+        }
+    }
+}
+
+fn cmd_tray(debounce_ms: u32) -> i32 {
+    match run_tray_watcher(debounce_ms) {
+        Ok(()) => 0,
+        Err(err) => {
+            eprintln!("error: {err}");
+            2
+        }
+    }
+}
+
+fn cmd_sessions(json: bool) -> i32 {
+    match inspect_active_rdp_sessions() {
+        Ok(sessions) => {
+            if json {
+                print_json(&sessions);
+            } else if sessions.is_empty() {
+                println!("No active full-desktop mstsc.exe (TscShellContainerClass) windows found.");
+            } else {
+                println!("Active mstsc.exe windows ({}):", sessions.len());
+                for s in &sessions {
+                    println!(
+                        "  hwnd=0x{:X} pid={} | {} | current={:?} target={:?} drifted={}",
+                        s.hwnd, s.pid, s.title, s.current_mstsc_ids, s.target_mstsc_ids, s.is_drifted
+                    );
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            2
+        }
+    }
+}
+
+fn cmd_reanchor(multi_monitor: bool, dry_run: bool, json: bool) -> i32 {
+    match reanchor_sessions(multi_monitor, dry_run) {
+        Ok(report) => {
+            if json {
+                print_json(&report);
+            } else {
+                println!(
+                    "RdpCraft Re-anchor (dry_run={}): inspected={}, snapped={}, reanchored_multi={}, skipped={}",
+                    report.dry_run,
+                    report.inspected_sessions,
+                    report.moved_single_monitor,
+                    report.reanchored_multi_monitor,
+                    report.skipped
+                );
+                for act in &report.actions {
+                    println!("  [{}] {} — {}", act.action, act.title, act.detail);
+                }
+            }
+            0
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
             2
         }
     }

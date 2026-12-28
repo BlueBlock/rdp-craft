@@ -4,6 +4,7 @@
 //! `HKLM` / `HKCU` Group Policy registry reading, Windows Certificate Store verification,
 //! and endpoint health checks (`rdpcraft doctor`).
 
+pub mod audit;
 pub mod displays;
 pub mod doctor;
 pub mod drives;
@@ -12,3 +13,6 @@ pub mod identify;
 pub mod launcher;
 pub mod paths;
 pub mod shell_menu;
+pub mod sync;
+pub mod tray;
+pub mod windows_rdp;
