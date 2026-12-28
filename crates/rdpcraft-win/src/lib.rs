@@ -11,6 +11,7 @@ pub mod drives;
 pub mod gpo;
 pub mod identify;
 pub mod launcher;
+pub mod msix_native;
 pub mod paths;
 pub mod shell_menu;
 pub mod sync;

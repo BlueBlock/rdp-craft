@@ -97,6 +97,8 @@
   let updateStatus = null;
   let updateChecking = false;
   let updateInstalling = false;
+  let shellMenuStatus = null;
+  let shellMenuBusy = false;
   let pendingRequests = new Map();
   let nextReqId = 1;
 
@@ -385,7 +387,7 @@
     const openBtn = document.getElementById("btn-open-release");
     const recheckBtn = document.getElementById("btn-recheck-updates");
 
-    curEl.textContent = `v${(state && state.app_version) || "0.1.4"}`;
+    curEl.textContent = `v${(state && state.app_version) || "0.1.5"}`;
     recheckBtn.disabled = updateChecking || updateInstalling || disableUpdate;
     recheckBtn.textContent = updateChecking ? "Checking…" : "Check Now";
 
@@ -507,6 +509,89 @@
       showToast(err.message, "danger");
       updateInstalling = false;
       renderUpdateUi();
+    }
+  }
+
+  function renderShellMenuModal() {
+    const pill = document.getElementById("shell-menu-pill");
+    const win11El = document.getElementById("shell-win11-status");
+    const classicEl = document.getElementById("shell-classic-status");
+    const modeEl = document.getElementById("shell-mode-status");
+    const enableBtn = document.getElementById("btn-enable-win11-menu");
+    const removeBtn = document.getElementById("btn-remove-win11-menu");
+
+    enableBtn.disabled = shellMenuBusy;
+    removeBtn.disabled = shellMenuBusy;
+
+    if (!shellMenuStatus) {
+      pill.textContent = shellMenuBusy ? "Checking…" : "Not Checked";
+      pill.className = "pill pill-neutral";
+      win11El.textContent = "—";
+      classicEl.textContent = "—";
+      modeEl.textContent = "—";
+      return;
+    }
+
+    const installed = Boolean(shellMenuStatus.win11_top_level && shellMenuStatus.win11_top_level.installed);
+    const devMode = Boolean(shellMenuStatus.developer_mode_enabled);
+
+    if (installed) {
+      pill.textContent = "Enabled";
+      pill.className = "pill pill-ok";
+      win11El.textContent = shellMenuStatus.win11_top_level.is_development_mode
+        ? "Registered (Dev Mode)"
+        : "Registered (Signed)";
+      enableBtn.textContent = shellMenuBusy ? "Working…" : "Re-register Win11 Menu";
+      enableBtn.className = "btn btn-secondary";
+      removeBtn.classList.remove("hidden");
+    } else {
+      pill.textContent = "Show More Options Only";
+      pill.className = "pill pill-warn";
+      win11El.textContent = "Not Registered";
+      enableBtn.textContent = shellMenuBusy ? "Registering…" : "Enable Win11 Top-Level Menu";
+      enableBtn.className = "btn btn-primary";
+      removeBtn.classList.add("hidden");
+    }
+
+    const classicParts = [];
+    if (shellMenuStatus.classic_hklm_registered) classicParts.push("HKLM");
+    if (shellMenuStatus.classic_hkcu_registered) classicParts.push("HKCU");
+    classicEl.textContent = classicParts.length ? classicParts.join(" + ") : "Not Registered";
+    modeEl.textContent = devMode ? "Developer Mode (Zero Cert)" : "Self-Signed Native (Zero SDK)";
+  }
+
+  async function refreshShellMenuStatus() {
+    shellMenuBusy = true;
+    renderShellMenuModal();
+    try {
+      shellMenuStatus = await callHost("shell_menu_status", {});
+    } catch (err) {
+      document.getElementById("shell-menu-status-msg").textContent = `Status check failed: ${err.message}`;
+    } finally {
+      shellMenuBusy = false;
+      renderShellMenuModal();
+    }
+  }
+
+  async function runShellMenuAction(action) {
+    if (shellMenuBusy) return;
+    shellMenuBusy = true;
+    const msgEl = document.getElementById("shell-menu-status-msg");
+    msgEl.textContent = action === "install_shell_menu"
+      ? "Packing, signing, and registering Windows 11 sparse package…"
+      : "Removing Windows 11 sparse package…";
+    renderShellMenuModal();
+    try {
+      const res = await callHost(action, {});
+      if (res && res.status) shellMenuStatus = res.status;
+      msgEl.textContent = (res && res.result && res.result.message) || "Done.";
+      showToast(msgEl.textContent, "ok");
+    } catch (err) {
+      msgEl.textContent = `Failed: ${err.message}`;
+      showToast(err.message, "danger");
+    } finally {
+      shellMenuBusy = false;
+      renderShellMenuModal();
     }
   }
 
@@ -1290,6 +1375,17 @@
     document.getElementById("btn-open-guide").addEventListener("click", () => {
       document.getElementById("guide-modal").classList.remove("hidden");
     });
+    document.getElementById("btn-open-shell-menu").addEventListener("click", () => {
+      document.getElementById("shell-menu-status-msg").textContent = "";
+      document.getElementById("shell-menu-modal").classList.remove("hidden");
+      refreshShellMenuStatus();
+    });
+    document.getElementById("btn-enable-win11-menu").addEventListener("click", () => {
+      runShellMenuAction("install_shell_menu");
+    });
+    document.getElementById("btn-remove-win11-menu").addEventListener("click", () => {
+      runShellMenuAction("uninstall_shell_menu");
+    });
     document.getElementById("update-badge").addEventListener("click", () => {
       document.getElementById("update-copy-status").textContent = "";
       document.getElementById("update-modal").classList.remove("hidden");
@@ -1655,15 +1751,48 @@
       }
       return {
         status: "up_to_date",
-        current_version: "0.1.4",
-        latest_version: "0.1.4",
+        current_version: "0.1.5",
+        latest_version: "0.1.5",
         update_available: false,
-        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.4",
+        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.5",
         self_update_supported: true,
         winget_command: "winget upgrade BlueBlock.RdpCraft",
         feed_url: "https://api.github.com/repos/BlueBlock/rdp-craft/releases/latest",
         is_custom_feed: false,
         from_cache: true,
+      };
+    }
+    if (action === "shell_menu_status") {
+      return {
+        win11_top_level: { installed: false, is_development_mode: false },
+        classic_hkcu_registered: false,
+        classic_hklm_registered: true,
+        developer_mode_enabled: false,
+        native_msix_packaging: true,
+      };
+    }
+    if (action === "install_shell_menu") {
+      return {
+        result: { message: "Registered signed Windows 11 top-level RdpCraft context menu (preview)." },
+        status: {
+          win11_top_level: { installed: true, is_development_mode: false },
+          classic_hkcu_registered: false,
+          classic_hklm_registered: true,
+          developer_mode_enabled: false,
+          native_msix_packaging: true,
+        },
+      };
+    }
+    if (action === "uninstall_shell_menu") {
+      return {
+        result: { message: "Removed Windows 11 top-level context menu (preview)." },
+        status: {
+          win11_top_level: { installed: false, is_development_mode: false },
+          classic_hkcu_registered: false,
+          classic_hklm_registered: true,
+          developer_mode_enabled: false,
+          native_msix_packaging: true,
+        },
       };
     }
     if (action === "install_update") {

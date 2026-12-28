@@ -37,10 +37,10 @@ Install a signed Full `.msix` per-user or provision machine-wide (all users) via
 
 ```powershell
 # Per-user install
-Add-AppxPackage -Path .\RdpCraft-0.1.4-x64.msix
+Add-AppxPackage -Path .\RdpCraft-0.1.5-x64.msix
 
 # Machine-wide provisioning (elevated / Intune / MDT)
-Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.4-x64.msix -SkipLicense
+Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.5-x64.msix -SkipLicense
 ```
 
 To re-pack and sign a Full `.msix` with your organization's internal Code Signing certificate (automatically matching `Publisher` to the certificate Subject DN):
@@ -56,18 +56,18 @@ To re-pack and sign a Full `.msix` with your organization's internal Code Signin
 Deploy silently via Active Directory GPO Software Installation, Intune Win32/LOB, or SCCM:
 
 ```powershell
-msiexec /i RdpCraft-0.1.4-x64.msi /qn /norestart
+msiexec /i RdpCraft-0.1.5-x64.msi /qn /norestart
 ```
 
 The MSI installs to `%ProgramFiles%\RdpCraft`, appends the install directory to system `PATH`, and registers the classic `HKLM` cascading `.rdp` context menu baseline.
 
-To add the **Windows 11 top-level cascading menu (`RdpCraft ▸`)** on top of an MSI or portable install:
+To add the **Windows 11 top-level cascading menu (`RdpCraft ▸`)** on top of an MSI or portable install (**zero Windows SDK required** — RdpCraft packs and signs the sparse MSIX natively via built-in Windows `AppxPackaging.dll` and `SignerSignEx2`, or click **Win11 Menu** in the editor footer):
 
 ```powershell
 # Enterprise PKI / ADCS Code Signing cert (auto-templates Publisher from cert Subject)
 rdpcraft shell-menu install --mode sparse --cert-thumbprint <SHA256_OR_SHA1_THUMBPRINT>
 
-# Personal workstation: generate/reuse a local self-signed Code Signing cert
+# Personal workstation: generate/reuse a local self-signed Code Signing cert (zero Windows SDK, zero Developer Mode)
 rdpcraft shell-menu install --mode sparse --self-sign
 
 # Developer workstation (Windows Developer Mode enabled; zero cert required)
@@ -75,7 +75,7 @@ rdpcraft shell-menu install --mode sparse --dev-mode
 
 # Or pre-build a signed sparse .msix centrally for fleet deployment:
 .\packaging\msix\Build-Msix.ps1 -Mode Sparse -CertThumbprint <SHA256_OR_SHA1_THUMBPRINT>
-Add-AppxPackage -Path .\RdpCraft-0.1.4-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
+Add-AppxPackage -Path .\RdpCraft-0.1.5-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
 ```
 
 ### Mode 3 — Portable ZIP (Zero-Admin)
@@ -192,7 +192,7 @@ RdpCraft embeds zero cloud AI SDKs, zero API keys, and makes zero outbound netwo
   <summary>Copy setup &amp; Enterprise GPO rollout prompt for your own AI assistant (BYO-Agent)</summary>
 
 ```text
-You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.4), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
+You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.5), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
 
 Security & safety rules:
 - Never ask for real passwords, internal hostnames, private LAN IPs, usernames, or private signing keys; use RFC 5737 placeholders (`192.0.2.x`, `host-1.example.invalid`) and cert-store thumbprint placeholders (`<SHA256_THUMBPRINT>`).
@@ -241,7 +241,7 @@ cargo build --workspace --release --locked
 
 # Build WiX MSI and validate Windows Installer ICEs
 .\packaging\wix\Build-Msi.ps1
-wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.4-x64.msi
+wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.5-x64.msi
 
 # Build Full and Sparse MSIX packages
 .\packaging\msix\Build-Msix.ps1 -Mode Full

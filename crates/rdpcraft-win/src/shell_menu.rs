@@ -43,12 +43,14 @@ pub struct Win11PackageStatus {
     pub is_development_mode: bool,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShellMenuStatus {
     pub win11_top_level: Win11PackageStatus,
     pub classic_hkcu_registered: bool,
     pub classic_hklm_registered: bool,
     pub developer_mode_enabled: bool,
+    pub native_msix_packaging: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub makeappx_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +101,7 @@ pub fn shell_menu_status() -> ShellMenuStatus {
         classic_hkcu_registered,
         classic_hklm_registered,
         developer_mode_enabled,
+        native_msix_packaging: cfg!(windows),
         makeappx_path,
         signtool_path,
     }
@@ -249,6 +252,7 @@ fn install_sparse_dev_mode(
         ps_single_quote(&manifest_path.display().to_string()),
         ps_single_quote(&opts.bin_dir.display().to_string())
     ))?;
+    notify_explorer_assoc_changed();
 
     Ok(ShellMenuActionResult {
         action: "install".to_owned(),
@@ -264,11 +268,6 @@ fn install_sparse_signed(
     opts: &SparseInstallOptions,
     version_4part: &str,
 ) -> Result<ShellMenuActionResult, String> {
-    let makeappx = find_windows_sdk_tool("makeappx.exe")
-        .ok_or_else(|| "Windows SDK makeappx.exe not found (install Windows 10/11 SDK)".to_owned())?;
-    let signtool = find_windows_sdk_tool("signtool.exe")
-        .ok_or_else(|| "Windows SDK signtool.exe not found (install Windows 10/11 SDK)".to_owned())?;
-
     let mut steps = Vec::new();
     let (publisher, sha1_thumbprint, mode_label) = if let Some(raw_thumb) = &opts.cert_thumbprint {
         let (subj, sha1) = resolve_cert_subject_and_sha1(raw_thumb)?;
@@ -277,12 +276,19 @@ fn install_sparse_signed(
         steps.push(format!(
             "Ensure local self-signed Code Signing cert ({SELF_SIGN_SUBJECT}) exists in CurrentUser\\My"
         ));
+        steps.push(
+            "Ensure public certificate (.cer) is trusted in LocalMachine\\TrustedPeople (UAC prompt if not elevated)"
+                .to_owned(),
+        );
         if opts.dry_run {
-            steps.push(format!(
-                "Pack & sign RdpCraft-Sparse.msix via {} and {}",
-                makeappx.display(),
-                signtool.display()
-            ));
+            steps.push(
+                "Pack RdpCraft-Sparse.msix natively via built-in Windows AppxPackaging.dll (zero Windows SDK)"
+                    .to_owned(),
+            );
+            steps.push(
+                "Sign RdpCraft-Sparse.msix natively via built-in Windows SignerSignEx2 + AppxSip.dll"
+                    .to_owned(),
+            );
             steps.push(format!(
                 "Register signed sparse package with -ExternalLocation {}",
                 opts.bin_dir.display()
@@ -291,7 +297,7 @@ fn install_sparse_signed(
                 action: "install".to_owned(),
                 mode: "sparse (self-sign)".to_owned(),
                 dry_run: true,
-                message: "Dry-run: would create/reuse local self-signed cert, pack, sign, and register sparse MSIX".to_owned(),
+                message: "Dry-run: would create/reuse local self-signed cert, trust public .cer, pack, sign, and register sparse MSIX (zero Windows SDK)".to_owned(),
                 steps,
             });
         }
@@ -301,11 +307,12 @@ fn install_sparse_signed(
 
     let msix_path = opts.stage_dir.join("RdpCraft-Sparse.msix");
     steps.push(format!(
-        "Stage AppxManifest.xml (Publisher={publisher}) + Assets in {}",
-        opts.stage_dir.display()
+        "Pack {} natively via built-in Windows AppxPackaging.dll (Publisher={publisher})",
+        msix_path.display()
     ));
-    steps.push(format!("Pack {}", msix_path.display()));
-    steps.push(format!("Sign with signtool /fd SHA256 /sha1 {sha1_thumbprint}"));
+    steps.push(format!(
+        "Sign natively with SHA-256 via SignerSignEx2 + AppxSip.dll (thumbprint {sha1_thumbprint})"
+    ));
     steps.push(format!(
         "Register Add-AppxPackage -Path {} -ExternalLocation {}",
         msix_path.display(),
@@ -317,40 +324,32 @@ fn install_sparse_signed(
             action: "install".to_owned(),
             mode: mode_label,
             dry_run: true,
-            message: "Dry-run: would pack, sign, and register Windows 11 sparse MSIX".to_owned(),
+            message: "Dry-run: would pack, sign, and register Windows 11 sparse MSIX natively (zero Windows SDK)".to_owned(),
             steps,
         });
     }
 
-    let content_dir = opts.stage_dir.join("pkg");
-    stage_sparse_files(&content_dir, &opts.bin_dir, &publisher, version_4part)?;
+    fs::create_dir_all(&opts.stage_dir)
+        .map_err(|e| format!("failed to create {}: {e}", opts.stage_dir.display()))?;
+    let _ = ensure_icon_file(&opts.bin_dir);
 
-    let pack_out = Command::new(&makeappx)
-        .args(["pack", "/o", "/nv", "/d"])
-        .arg(&content_dir)
-        .arg("/p")
-        .arg(&msix_path)
-        .output()
-        .map_err(|e| format!("failed to launch makeappx.exe: {e}"))?;
-    if !pack_out.status.success() {
-        return Err(format!(
-            "makeappx.exe failed: {}",
-            String::from_utf8_lossy(&pack_out.stdout)
-        ));
+    if opts.self_sign {
+        let cer_path = opts.stage_dir.join("RdpCraft-Local-Shell.cer");
+        ensure_self_signed_cert_trusted(&sha1_thumbprint, &cer_path)?;
     }
 
-    let sign_out = Command::new(&signtool)
-        .args(["sign", "/fd", "SHA256", "/sha1", &sha1_thumbprint])
-        .arg(&msix_path)
-        .output()
-        .map_err(|e| format!("failed to launch signtool.exe: {e}"))?;
-    if !sign_out.status.success() {
-        return Err(format!(
-            "signtool.exe failed: {}{}",
-            String::from_utf8_lossy(&sign_out.stdout),
-            String::from_utf8_lossy(&sign_out.stderr)
-        ));
-    }
+    let manifest_xml = render_appx_manifest(&publisher, version_4part, true);
+    crate::msix_native::pack_sparse_msix_native(
+        &msix_path,
+        &manifest_xml,
+        &[
+            ("Assets\\StoreLogo.png", "image/png", STORE_LOGO_PNG),
+            ("Assets\\Square44x44Logo.png", "image/png", SQUARE_44_PNG),
+            ("Assets\\Square150x150Logo.png", "image/png", SQUARE_150_PNG),
+        ],
+    )?;
+
+    crate::msix_native::sign_msix_native(&msix_path, &sha1_thumbprint)?;
 
     remove_existing_win11_package();
     let add_res = run_powershell_checked(&format!(
@@ -363,6 +362,8 @@ fn install_sparse_signed(
             "{err}\nHint: Ensure the signing certificate ({sha1_thumbprint}) is trusted in LocalMachine\\TrustedPeople or LocalMachine\\Root."
         ));
     }
+
+    notify_explorer_assoc_changed();
 
     Ok(ShellMenuActionResult {
         action: "install".to_owned(),
@@ -409,6 +410,7 @@ pub fn uninstall_shell_menu(
         #[cfg(windows)]
         delete_classic_menu_win32(scope)?;
     }
+    notify_explorer_assoc_changed();
 
     Ok(ShellMenuActionResult {
         action: "uninstall".to_owned(),
@@ -518,8 +520,9 @@ fn ensure_local_self_signed_cert() -> Result<(String, String), String> {
         "$subj = '{SELF_SIGN_SUBJECT}'; \
          $c = Get-ChildItem Cert:\\CurrentUser\\My -ErrorAction SilentlyContinue | Where-Object {{ $_.Subject -eq $subj -and $_.HasPrivateKey }} | Sort-Object NotAfter -Descending | Select-Object -First 1; \
          if (-not $c) {{ \
-           $c = New-SelfSignedCertificate -Type Custom -Subject $subj -KeyUsage DigitalSignature -TextExtension @('2.5.29.37={{text}}1.3.6.1.5.5.7.3.3', '2.5.29.19={{text}}') -CertStoreLocation Cert:\\CurrentUser\\My -FriendlyName 'RdpCraft Local Shell Signing' \
+           $c = New-SelfSignedCertificate -Type Custom -Subject $subj -KeyUsage DigitalSignature -KeyAlgorithm RSA -KeyLength 2048 -HashAlgorithm SHA256 -NotAfter (Get-Date).AddYears(10) -TextExtension @('2.5.29.37={{text}}1.3.6.1.5.5.7.3.3', '2.5.29.19={{text}}') -CertStoreLocation Cert:\\CurrentUser\\My -FriendlyName 'RdpCraft Local Shell Signing' \
          }}; \
+         if (-not $c) {{ throw 'New-SelfSignedCertificate returned no certificate' }}; \
          @{{ subject=$c.Subject; sha1=$c.Thumbprint }} | ConvertTo-Json -Compress"
     );
     let out = run_powershell_checked(&script)?;
@@ -536,6 +539,45 @@ fn ensure_local_self_signed_cert() -> Result<(String, String), String> {
         .ok_or_else(|| "self-signed cert missing Thumbprint".to_owned())?
         .to_owned();
     Ok((subj, sha1))
+}
+
+fn ensure_self_signed_cert_trusted(sha1_thumbprint: &str, cer_path: &Path) -> Result<(), String> {
+    let clean = rdpcraft_core::policy::normalize_thumbprint(sha1_thumbprint);
+    let cer_quoted = ps_single_quote(&cer_path.display().to_string());
+    let script = format!(
+        "$t = '{clean}'; \
+         $cerPath = {cer_quoted}; \
+         $already = (Test-Path ('Cert:\\LocalMachine\\TrustedPeople\\' + $t)); \
+         if ($already) {{ 'TRUSTED'; exit 0 }}; \
+         $c = Get-Item ('Cert:\\CurrentUser\\My\\' + $t) -ErrorAction Stop; \
+         Export-Certificate -Cert $c -FilePath $cerPath -Force | Out-Null; \
+         $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator); \
+         if ($isAdmin) {{ \
+           Import-Certificate -FilePath $cerPath -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople | Out-Null; \
+           'TRUSTED' \
+         }} else {{ \
+           $escaped = $cerPath.Replace(\"'\", \"''\"); \
+           $imp = \"`$ErrorActionPreference = 'Stop'; Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue; Import-Module PKI -ErrorAction SilentlyContinue; Import-Certificate -FilePath '$escaped' -CertStoreLocation Cert:\\LocalMachine\\TrustedPeople | Out-Null\"; \
+           $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($imp)); \
+           $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand', $enc); \
+           if ($p.ExitCode -ne 0 -or -not (Test-Path ('Cert:\\LocalMachine\\TrustedPeople\\' + $t))) {{ \
+             throw 'Administrator approval is required once to trust the local self-signed certificate in LocalMachine\\TrustedPeople.' \
+           }}; \
+           'TRUSTED' \
+         }}"
+    );
+    let _ = run_powershell_checked(&script)?;
+    Ok(())
+}
+
+fn notify_explorer_assoc_changed() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+        unsafe {
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        }
+    }
 }
 
 /// Locate a Windows 10/11 SDK x64 tool (`makeappx.exe` or `signtool.exe`), preferring the newest kit.
@@ -775,11 +817,27 @@ fn run_powershell_output(script: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
-    let out = Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+    let wrapped = format!(
+        "$ProgressPreference = 'SilentlyContinue'; $ErrorActionPreference = 'Stop'; Import-Module Microsoft.PowerShell.Security -ErrorAction SilentlyContinue; {script}"
+    );
+    let encoded = encode_powershell_utf16le_base64(&wrapped);
+    let ps_exe = crate::paths::system32_exe(r"WindowsPowerShell\v1.0\powershell.exe");
+
+    // Clear inherited PSModulePath so running from PowerShell 7 (pwsh) never breaks Windows
+    // PowerShell 5.1 built-in providers such as Cert:\ and Appx.
+    let out = Command::new(&ps_exe)
+        .env_remove("PSModulePath")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-OutputFormat",
+            "Text",
+            "-EncodedCommand",
+            &encoded,
+        ])
         .creation_flags(CREATE_NO_WINDOW_FLAG)
         .output()
-        .map_err(|e| format!("failed to launch powershell.exe: {e}"))?;
+        .map_err(|e| format!("failed to launch {}: {e}", ps_exe.display()))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -791,6 +849,35 @@ fn run_powershell_output(script: &str) -> Result<String, String> {
         .trim()
         .to_owned())
     }
+}
+
+#[cfg(windows)]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn run_powershell_checked(script: &str) -> Result<String, String> {

@@ -25,6 +25,10 @@ use rdpcraft_win::launcher::{
     pick_save_rdp_dialog, run_rdpsign, save_rdp_document, show_gui_error_if_no_console,
 };
 use rdpcraft_win::paths::{default_mstsc_rdp_path, webview2_data_dir};
+use rdpcraft_win::shell_menu::{
+    MenuScope, SparseInstallOptions, default_sparse_stage_dir, install_sparse_menu,
+    shell_menu_status, uninstall_shell_menu,
+};
 use rdpcraft_win::update::{check_for_updates, install_update, open_release_url};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
@@ -462,11 +466,72 @@ fn handle_ipc_request(
         return None;
     }
 
+    if matches!(
+        req.action.as_str(),
+        "shell_menu_status" | "install_shell_menu" | "uninstall_shell_menu"
+    ) {
+        spawn_shell_menu_task(req.action, req.id, proxy.clone());
+        return None;
+    }
+
     let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw);
     Some(match result {
         Ok(data) => serde_json::json!({ "id": req.id, "ok": true, "data": data }),
         Err(error) => serde_json::json!({ "id": req.id, "ok": false, "error": error }),
     })
+}
+
+fn spawn_shell_menu_task(
+    action: String,
+    req_id: u64,
+    tx: tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    std::thread::spawn(move || {
+        let outcome: Result<serde_json::Value, String> = match action.as_str() {
+            "shell_menu_status" => {
+                serde_json::to_value(shell_menu_status()).map_err(|e| e.to_string())
+            }
+            "install_shell_menu" => {
+                let st = shell_menu_status();
+                let bin_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| PathBuf::from("."));
+                let opts = SparseInstallOptions {
+                    bin_dir,
+                    stage_dir: default_sparse_stage_dir(),
+                    dev_mode: st.developer_mode_enabled,
+                    self_sign: !st.developer_mode_enabled,
+                    cert_thumbprint: None,
+                    dry_run: false,
+                };
+                install_sparse_menu(&opts).and_then(|res| {
+                    serde_json::to_value(serde_json::json!({
+                        "result": res,
+                        "status": shell_menu_status(),
+                    }))
+                    .map_err(|e| e.to_string())
+                })
+            }
+            "uninstall_shell_menu" => {
+                uninstall_shell_menu(true, false, MenuScope::User, false).and_then(|res| {
+                    serde_json::to_value(serde_json::json!({
+                        "result": res,
+                        "status": shell_menu_status(),
+                    }))
+                    .map_err(|e| e.to_string())
+                })
+            }
+            _ => Err("unsupported shell menu action".to_owned()),
+        };
+        let envelope = match outcome {
+            Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),
+            Err(error) => serde_json::json!({ "id": req_id, "ok": false, "error": error }),
+        };
+        if let Ok(json_str) = serde_json::to_string(&envelope) {
+            let _ = tx.send_event(UserEvent::IpcResponse(json_str));
+        }
+    });
 }
 
 fn dispatch_action(
