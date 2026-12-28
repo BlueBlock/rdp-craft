@@ -101,6 +101,9 @@
   let shellMenuBusy = false;
   let trayStatus = null;
   let trayBusy = false;
+  let connectionsList = [];
+  let connFilter = "all";
+  let connQuery = "";
   let pendingRequests = new Map();
   let nextReqId = 1;
 
@@ -537,6 +540,19 @@
     const installed = Boolean(shellMenuStatus.win11_top_level && shellMenuStatus.win11_top_level.installed);
     const devMode = Boolean(shellMenuStatus.developer_mode_enabled);
 
+    const footerBtn = document.getElementById("btn-open-shell-menu");
+    const footerDot = document.getElementById("shell-menu-dot");
+    if (footerDot && footerBtn) {
+      footerDot.classList.remove("hidden", "ok", "hint");
+      if (installed) {
+        footerDot.classList.add("ok");
+        footerBtn.title = "Windows 11 top-level .rdp context menu is active";
+      } else {
+        footerDot.classList.add("hint");
+        footerBtn.title = "Click to enable the Windows 11 top-level .rdp context menu (zero SDK required)";
+      }
+    }
+
     if (installed) {
       pill.textContent = "Enabled";
       pill.className = "pill pill-ok";
@@ -562,15 +578,19 @@
     modeEl.textContent = devMode ? "Developer Mode (Zero Cert)" : "Self-Signed Native (Zero SDK)";
   }
 
-  async function refreshShellMenuStatus() {
-    shellMenuBusy = true;
-    renderShellMenuModal();
+  async function refreshShellMenuStatus(silent = false) {
+    if (!silent) {
+      shellMenuBusy = true;
+      renderShellMenuModal();
+    }
     try {
       shellMenuStatus = await callHost("shell_menu_status", {});
     } catch (err) {
-      document.getElementById("shell-menu-status-msg").textContent = `Status check failed: ${err.message}`;
+      if (!silent) {
+        document.getElementById("shell-menu-status-msg").textContent = `Status check failed: ${err.message}`;
+      }
     } finally {
-      shellMenuBusy = false;
+      if (!silent) shellMenuBusy = false;
       renderShellMenuModal();
     }
   }
@@ -1441,6 +1461,166 @@
     }
   }
 
+  function renderConnectionsModal() {
+    const listEl = document.getElementById("connections-list");
+    const countPill = document.getElementById("connections-count-pill");
+    if (!listEl || !countPill) return;
+
+    const q = connQuery.trim().toLowerCase();
+    const filtered = (connectionsList || []).filter((c) => {
+      if (connFilter === "pinned" && !c.is_pinned) return false;
+      if (connFilter === "recent" && !c.is_recent) return false;
+      if (connFilter === "watched" && !c.is_watched) return false;
+      if (q) {
+        const hay = `${c.name} ${c.path} ${c.host_hint || ""}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    const total = (connectionsList || []).length;
+    countPill.textContent = `${total} saved`;
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+
+    if (filtered.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "conn-empty";
+      empty.textContent = total === 0
+        ? "No recent, pinned, or watched .rdp files yet. Open or save any .rdp file to pin it here and in the Tray Quick Launch menu."
+        : "No connections match your current filter.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    const activeLower = (state?.file_path || "").toLowerCase();
+    for (const c of filtered) {
+      const row = document.createElement("div");
+      row.className = "conn-row";
+
+      const meta = document.createElement("div");
+      meta.className = "conn-meta";
+
+      const title = document.createElement("div");
+      title.className = "conn-title";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = c.name;
+      title.appendChild(nameSpan);
+
+      if (c.path.toLowerCase() === activeLower) {
+        const activePill = document.createElement("span");
+        activePill.className = "pill pill-info";
+        activePill.textContent = "Current";
+        title.appendChild(activePill);
+      }
+      if (c.is_pinned) {
+        const pinPill = document.createElement("span");
+        pinPill.className = "pill pill-ok";
+        pinPill.textContent = c.pinned_monitor_count > 0
+          ? `Pinned · ${c.pinned_monitor_count} display${c.pinned_monitor_count === 1 ? "" : "s"}`
+          : "Pinned";
+        title.appendChild(pinPill);
+      }
+      if (c.is_watched) {
+        const wPill = document.createElement("span");
+        wPill.className = "pill pill-neutral";
+        wPill.textContent = "Watched";
+        title.appendChild(wPill);
+      }
+      if (!c.exists) {
+        const missPill = document.createElement("span");
+        missPill.className = "pill pill-warn";
+        missPill.textContent = "Missing";
+        title.appendChild(missPill);
+      }
+
+      const pathLine = document.createElement("div");
+      pathLine.className = "conn-path";
+      pathLine.title = c.path;
+      pathLine.textContent = c.host_hint ? `${c.host_hint} · ${c.parent_dir}` : c.parent_dir || c.path;
+
+      meta.appendChild(title);
+      meta.appendChild(pathLine);
+
+      const actions = document.createElement("div");
+      actions.className = "conn-actions";
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "btn btn-secondary";
+      openBtn.textContent = "Open";
+      openBtn.disabled = !c.exists;
+      openBtn.addEventListener("click", () => openConnectionPath(c.path));
+      actions.appendChild(openBtn);
+
+      const launchBtn = document.createElement("button");
+      launchBtn.type = "button";
+      launchBtn.className = "btn btn-primary";
+      launchBtn.textContent = "Launch";
+      launchBtn.disabled = !c.exists;
+      launchBtn.addEventListener("click", () => launchConnectionPath(c.path));
+      actions.appendChild(launchBtn);
+
+      if (c.is_recent && !c.exists) {
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "btn btn-ghost";
+        rmBtn.textContent = "Remove";
+        rmBtn.addEventListener("click", () => removeRecentConnection(c.path));
+        actions.appendChild(rmBtn);
+      }
+
+      row.appendChild(meta);
+      row.appendChild(actions);
+      listEl.appendChild(row);
+    }
+  }
+
+  async function refreshConnections() {
+    try {
+      const rows = await callHost("list_connections", {});
+      connectionsList = Array.isArray(rows) ? rows : [];
+      renderConnectionsModal();
+    } catch (err) {
+      showToast(`Failed to load connections: ${err.message}`, "danger");
+    }
+  }
+
+  async function openConnectionPath(path) {
+    try {
+      const loaded = await callHost("open_path", { path });
+      if (loaded) {
+        state = loaded;
+        isDirty = false;
+        applyInitialSelection();
+        renderAll();
+        document.getElementById("connections-modal").classList.add("hidden");
+        showToast(`Opened ${state.file_name}.`, "ok");
+      }
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  async function launchConnectionPath(path) {
+    try {
+      const res = await callHost("launch_path", { path });
+      document.getElementById("connections-modal").classList.add("hidden");
+      showToast((res && res.message) || "Launched mstsc.exe on pinned monitors.", "ok");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  async function removeRecentConnection(path) {
+    try {
+      const rows = await callHost("remove_recent", { path });
+      connectionsList = Array.isArray(rows) ? rows : [];
+      renderConnectionsModal();
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
   function wireEvents() {
     document.getElementById("key-search").addEventListener("input", (e) => {
       searchQuery = e.target.value;
@@ -1551,6 +1731,26 @@
       }
     });
 
+    document.getElementById("btn-connections").addEventListener("click", () => {
+      document.getElementById("connections-modal").classList.remove("hidden");
+      refreshConnections();
+      const s = document.getElementById("conn-search");
+      if (s) s.focus();
+    });
+
+    document.getElementById("conn-search").addEventListener("input", (e) => {
+      connQuery = e.target.value;
+      renderConnectionsModal();
+    });
+
+    document.querySelectorAll(".conn-filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        connFilter = btn.dataset.connFilter || "all";
+        document.querySelectorAll(".conn-filter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderConnectionsModal();
+      });
+    });
+
     document.getElementById("btn-new").addEventListener("click", async () => {
       try {
         state = await callHost("new_document");
@@ -1651,6 +1851,9 @@
       } else if (e.ctrlKey && e.key === "Enter") {
         e.preventDefault();
         doSave(Boolean(state?.policy?.rdp_sign_cert_thumbprint?.value), true);
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        document.getElementById("btn-connections").click();
       } else if (e.ctrlKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
         toggleDrawer("diff-drawer");
@@ -1871,6 +2074,37 @@
     if (action === "tray_set_autostart") {
       return { running: Boolean(trayStatus?.running), autostart_registered: Boolean(payload?.enabled), gpo_locked: false, watched_directories: [] };
     }
+    if (action === "list_connections") {
+      return [
+        {
+          name: "prod-jump01.rdp",
+          path: "C:\\Users\\demo\\Desktop\\prod-jump01.rdp",
+          parent_dir: "C:\\Users\\demo\\Desktop",
+          exists: true,
+          is_pinned: true,
+          is_recent: true,
+          is_watched: false,
+          pinned_monitor_count: 2,
+          window_mode: "fullscreen",
+          host_hint: "prod-jump01.example.invalid:3389",
+        },
+        {
+          name: "lab-workstation.rdp",
+          path: "C:\\Users\\demo\\Documents\\Connections\\lab-workstation.rdp",
+          parent_dir: "C:\\Users\\demo\\Documents\\Connections",
+          exists: true,
+          is_pinned: true,
+          is_recent: false,
+          is_watched: true,
+          pinned_monitor_count: 1,
+          window_mode: "windowed",
+          host_hint: "lab-ws.example.invalid",
+        },
+      ];
+    }
+    if (action === "open_path") return mockHostCall("init", {});
+    if (action === "launch_path") return { message: "Launched mstsc.exe on pinned displays (preview)." };
+    if (action === "remove_recent") return mockHostCall("list_connections", {});
     if (action === "shell_menu_status") {
       return {
         win11_top_level: { installed: false, is_development_mode: false },
@@ -1943,6 +2177,9 @@
     if (!state?.policy?.disable_update_check?.value) {
       runUpdateCheck(false);
     }
+
+    // Quietly check Win11 top-level shell menu status for the subtle footer indicator
+    refreshShellMenuStatus(true);
   }
 
   boot().catch((err) => {

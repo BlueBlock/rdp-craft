@@ -13,6 +13,7 @@ use rdpcraft_core::rdp::{RdpDiffItem, RdpDocument, RdpEncoding, RdpValueType, Si
 use rdpcraft_core::redact::build_scrubbed_report;
 use rdpcraft_core::schema::RDP_KEY_CATALOG;
 use rdpcraft_win::audit::{AuditLevel, audit_log_path, emit_audit_event};
+use rdpcraft_win::connections::{list_connections, record_recent_file, remove_recent_file};
 use rdpcraft_win::displays::enumerate_displays;
 use rdpcraft_win::drives::{LocalDriveInfo, list_local_drives};
 use rdpcraft_win::gpo::{
@@ -48,6 +49,7 @@ const APP_JS: &str = include_str!("../ui/app.js");
 enum UserEvent {
     IpcMessage(String),
     IpcResponse(String),
+    SetTitle(String),
     ExitForUpdate,
 }
 
@@ -135,6 +137,7 @@ impl EditorSession {
                 fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
             let doc = RdpDocument::parse_bytes(&bytes)
                 .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+            record_recent_file(&path);
             (Some(path), Some(doc.clone()), doc)
         } else {
             let seeded = seed_new_document(&policy);
@@ -393,6 +396,9 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
                 let script = format!("window.__rdpcraftReceive({json_str});");
                 let _ = webview.evaluate_script(&script);
             }
+            Event::UserEvent(UserEvent::SetTitle(new_title)) => {
+                window.set_title(&new_title);
+            }
             _ => {}
         }
     });
@@ -485,7 +491,7 @@ fn handle_ipc_request(
         return None;
     }
 
-    let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw);
+    let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw, proxy);
     Some(match result {
         Ok(data) => serde_json::json!({ "id": req.id, "ok": true, "data": data }),
         Err(error) => serde_json::json!({ "id": req.id, "ok": false, "error": error }),
@@ -583,6 +589,7 @@ fn dispatch_action(
     action: &str,
     payload: &serde_json::Value,
     hwnd_raw: isize,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
 ) -> Result<serde_json::Value, String> {
     match action {
         "init" => serde_json::to_value(session.build_dto()).map_err(|e| e.to_string()),
@@ -609,22 +616,44 @@ fn dispatch_action(
             session.file_path = None;
             session.original_doc = None;
             session.current_doc = seed_new_document(&session.policy);
+            let _ = proxy.send_event(UserEvent::SetTitle("RdpCraft — New .rdp File".to_owned()));
             serde_json::to_value(session.build_dto()).map_err(|e| e.to_string())
         }
         "open_dialog" => {
             let Some(chosen) = pick_open_rdp_dialog() else {
                 return Ok(serde_json::Value::Null);
             };
-            let bytes =
-                fs::read(&chosen).map_err(|e| format!("failed to read {}: {e}", chosen.display()))?;
-            let doc = RdpDocument::parse_bytes(&bytes)
-                .map_err(|e| format!("failed to parse {}: {e}", chosen.display()))?;
-            session.file_path = Some(chosen);
-            session.original_doc = Some(doc.clone());
-            session.current_doc = doc;
-            serde_json::to_value(session.build_dto()).map_err(|e| e.to_string())
+            open_rdp_into_session(session, chosen, proxy)
         }
-        "save" | "save_and_launch" => handle_save_action(session, payload, action == "save_and_launch"),
+        "list_connections" => {
+            serde_json::to_value(list_connections(&session.policy)).map_err(|e| e.to_string())
+        }
+        "open_path" => {
+            let raw_path = payload
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "missing connection path".to_owned())?;
+            open_rdp_into_session(session, PathBuf::from(raw_path), proxy)
+        }
+        "launch_path" => {
+            let raw_path = payload
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "missing connection path".to_owned())?;
+            let launch = launch_rdp_file(Path::new(raw_path))?;
+            Ok(serde_json::json!({ "message": launch.message }))
+        }
+        "remove_recent" => {
+            let raw_path = payload
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "missing connection path".to_owned())?;
+            remove_recent_file(Path::new(raw_path))?;
+            serde_json::to_value(list_connections(&session.policy)).map_err(|e| e.to_string())
+        }
+        "save" | "save_and_launch" => {
+            handle_save_action(session, payload, action == "save_and_launch", proxy)
+        }
         "resign_now" => handle_resign_now(session),
         "export_sidecar" => {
             let Some(path) = &session.file_path else {
@@ -697,10 +726,32 @@ fn handle_resign_now(session: &mut EditorSession) -> Result<serde_json::Value, S
     Ok(serde_json::json!({ "state": session.build_dto() }))
 }
 
+fn open_rdp_into_session(
+    session: &mut EditorSession,
+    chosen: PathBuf,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+) -> Result<serde_json::Value, String> {
+    let bytes =
+        fs::read(&chosen).map_err(|e| format!("failed to read {}: {e}", chosen.display()))?;
+    let doc = RdpDocument::parse_bytes(&bytes)
+        .map_err(|e| format!("failed to parse {}: {e}", chosen.display()))?;
+    record_recent_file(&chosen);
+    let title = format!(
+        "RdpCraft — {}",
+        chosen.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let _ = proxy.send_event(UserEvent::SetTitle(title));
+    session.file_path = Some(chosen);
+    session.original_doc = Some(doc.clone());
+    session.current_doc = doc;
+    serde_json::to_value(session.build_dto()).map_err(|e| e.to_string())
+}
+
 fn handle_save_action(
     session: &mut EditorSession,
     payload: &serde_json::Value,
     and_launch: bool,
+    proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
 ) -> Result<serde_json::Value, String> {
     let entries: Vec<UiEntry> = serde_json::from_value(
         payload
@@ -735,11 +786,17 @@ fn handle_save_action(
 
     let binding = session.build_binding_from_payload(payload);
     EditorSession::persist_binding(&target_path, binding)?;
+    record_recent_file(&target_path);
 
     let reloaded_bytes = fs::read(&target_path)
         .map_err(|e| format!("saved, but failed to reload {}: {e}", target_path.display()))?;
     let reloaded = RdpDocument::parse_bytes(&reloaded_bytes)
         .map_err(|e| format!("reloaded .rdp parse error: {e}"))?;
+    let title = format!(
+        "RdpCraft — {}",
+        target_path.file_name().unwrap_or_default().to_string_lossy()
+    );
+    let _ = proxy.send_event(UserEvent::SetTitle(title));
     session.file_path = Some(target_path.clone());
     session.original_doc = Some(reloaded.clone());
     session.current_doc = reloaded;

@@ -259,6 +259,8 @@ pub fn launch_rdp_file(path: &Path) -> Result<LaunchResult, String> {
     crate::process::spawn_detached_no_inherit(&mstsc, &[launch_target.as_os_str()], false)
         .map_err(|e| format!("failed to spawn mstsc.exe: {e}"))?;
 
+    crate::connections::record_recent_file(path);
+
     let msg = if let Some(p) = &plan {
         format!("Launched mstsc.exe ({})", p.reason)
     } else {

@@ -446,9 +446,84 @@ fn stage_sparse_files(
     Ok(())
 }
 
+#[cfg(windows)]
+fn find_installed_win11_package_in_registry() -> Option<String> {
+    use windows::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_ENUMERATE_SUB_KEYS, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+    };
+    use windows::core::{PCWSTR, PWSTR};
+
+    let sub_w = crate::gpo::to_wide_null(
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\Repository\Packages",
+    );
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            KEY_ENUMERATE_SUB_KEYS,
+            &raw mut hkey,
+        )
+    } != ERROR_SUCCESS
+    {
+        return None;
+    }
+
+    let prefix = format!("{PACKAGE_NAME}_").to_ascii_lowercase();
+    let mut found = None;
+    let mut idx = 0u32;
+    let mut name_buf = [0u16; 260];
+
+    loop {
+        let mut name_len = u32::try_from(name_buf.len()).unwrap_or(260);
+        let rc = unsafe {
+            RegEnumKeyExW(
+                hkey,
+                idx,
+                Some(PWSTR(name_buf.as_mut_ptr())),
+                &raw mut name_len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc == ERROR_SUCCESS {
+            let key_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            if key_name.to_ascii_lowercase().starts_with(&prefix) {
+                found = Some(key_name);
+                break;
+            }
+        }
+        idx = idx.saturating_add(1);
+    }
+
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    found
+}
+
 fn query_win11_package_status() -> Win11PackageStatus {
     #[cfg(windows)]
     {
+        // Fast native registry probe (<0.1ms) avoids spawning PowerShell on every editor startup
+        // when the optional Win11 Sparse/Full MSIX package is not yet installed.
+        let Some(reg_pkg_full) = find_installed_win11_package_in_registry() else {
+            return Win11PackageStatus {
+                installed: false,
+                package_full_name: None,
+                install_location: None,
+                signature_kind: None,
+                is_development_mode: false,
+            };
+        };
+
         let script = format!(
             "$p = Get-AppxPackage -Name '{PACKAGE_NAME}' -ErrorAction SilentlyContinue | Select-Object -First 1; \
              if ($p) {{ @{{ full=$p.PackageFullName; loc=$p.InstallLocation; sig=[string]$p.SignatureKind; dev=[bool]$p.IsDevelopmentMode }} | ConvertTo-Json -Compress }}"
@@ -470,8 +545,17 @@ fn query_win11_package_status() -> Win11PackageStatus {
                 };
             }
         }
+
+        Win11PackageStatus {
+            installed: true,
+            package_full_name: Some(reg_pkg_full),
+            install_location: None,
+            signature_kind: None,
+            is_development_mode: false,
+        }
     }
 
+    #[cfg(not(windows))]
     Win11PackageStatus {
         installed: false,
         package_full_name: None,

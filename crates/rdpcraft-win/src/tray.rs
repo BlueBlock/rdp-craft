@@ -376,6 +376,10 @@ const CMD_SNAP_WINDOWS: usize = 1004;
 const CMD_REANCHOR_MULTI: usize = 1005;
 #[cfg(windows)]
 const CMD_QUIT: usize = 1099;
+#[cfg(windows)]
+const CMD_QUICK_LAUNCH_BASE: usize = 2000;
+#[cfg(windows)]
+const MAX_QUICK_LAUNCH_ITEMS: usize = 25;
 
 #[cfg(windows)]
 struct TrayState {
@@ -383,6 +387,7 @@ struct TrayState {
     taskbar_created_msg: u32,
     hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
     exe_path: PathBuf,
+    quick_launch_paths: std::cell::RefCell<Vec<PathBuf>>,
 }
 
 #[cfg(windows)]
@@ -429,6 +434,7 @@ fn run_tray_win32(debounce_ms: u32) -> Result<(), String> {
         taskbar_created_msg,
         hicon,
         exe_path,
+        quick_launch_paths: std::cell::RefCell::new(Vec::new()),
     });
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const *state) as isize);
@@ -576,7 +582,7 @@ unsafe extern "system" fn tray_wnd_proc(
             TRAY_CALLBACK_MSG => {
                 let mouse_msg = u32::try_from(lparam.0 & 0xFFFF).unwrap_or(0);
                 if mouse_msg == WM_RBUTTONUP {
-                    show_tray_context_menu(hwnd);
+                    show_tray_context_menu(hwnd, state);
                 } else if mouse_msg == WM_LBUTTONDBLCLK {
                     spawn_editor_detached(&state.exe_path);
                 }
@@ -681,12 +687,94 @@ fn handle_menu_command(
         CMD_QUIT => unsafe {
             PostQuitMessage(0);
         },
+        id if (CMD_QUICK_LAUNCH_BASE..CMD_QUICK_LAUNCH_BASE + MAX_QUICK_LAUNCH_ITEMS)
+            .contains(&id) =>
+        {
+            let idx = id - CMD_QUICK_LAUNCH_BASE;
+            if let Some(target_path) = state.quick_launch_paths.borrow().get(idx).cloned() {
+                let _ = crate::process::spawn_detached_no_inherit(
+                    &state.exe_path,
+                    &[std::ffi::OsStr::new("launch"), target_path.as_os_str()],
+                    true,
+                );
+            }
+        }
         _ => {}
     }
 }
 
 #[cfg(windows)]
-fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND) {
+fn append_quick_launch_submenu(
+    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    state: &TrayState,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, MF_GRAYED, MF_POPUP, MF_STRING,
+    };
+    use windows::core::PCWSTR;
+
+    use crate::connections::{format_win32_menu_label, list_connections};
+    use crate::gpo::{load_effective_policy, to_wide_null};
+
+    let policy = load_effective_policy().effective;
+    let connections: Vec<_> = list_connections(&policy)
+        .into_iter()
+        .filter(|c| c.exists)
+        .take(MAX_QUICK_LAUNCH_ITEMS)
+        .collect();
+    {
+        let mut guard = state.quick_launch_paths.borrow_mut();
+        guard.clear();
+        for c in &connections {
+            guard.push(PathBuf::from(&c.path));
+        }
+    }
+
+    let Ok(quick_sub) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+    if connections.is_empty() {
+        let empty_w = to_wide_null("(No pinned or recent .rdp files yet)");
+        unsafe {
+            let _ = AppendMenuW(
+                quick_sub,
+                MF_STRING | MF_GRAYED,
+                0,
+                PCWSTR(empty_w.as_ptr()),
+            );
+        }
+    } else {
+        for (idx, conn) in connections.iter().enumerate() {
+            let suffix = if conn.is_pinned && conn.pinned_monitor_count > 0 {
+                format!(" ({} pinned)", conn.pinned_monitor_count)
+            } else {
+                String::new()
+            };
+            let label = format_win32_menu_label(&format!("{}{}", conn.name, suffix));
+            let wide = to_wide_null(&label);
+            unsafe {
+                let _ = AppendMenuW(
+                    quick_sub,
+                    MF_STRING,
+                    CMD_QUICK_LAUNCH_BASE + idx,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+        }
+    }
+    let sub_title = to_wide_null("Quick Launch");
+    unsafe {
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            quick_sub.0 as usize,
+            PCWSTR(sub_title.as_ptr()),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
     use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
     use windows::Win32::UI::WindowsAndMessaging::{
         AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING,
@@ -701,8 +789,14 @@ fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND) {
         return;
     };
 
+    let open_w = to_wide_null("Open RdpCraft Editor...");
+    unsafe {
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_EDITOR, PCWSTR(open_w.as_ptr()));
+    }
+
+    append_quick_launch_submenu(menu, state);
+
     let items: &[(usize, Option<&str>)] = &[
-        (CMD_OPEN_EDITOR, Some("Open RdpCraft Editor...")),
         (CMD_IDENTIFY, Some("Identify Monitors")),
         (0, None),
         (CMD_SYNC_NOW, Some("Sync Watched .rdp Files Now")),

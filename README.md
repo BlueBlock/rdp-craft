@@ -14,9 +14,9 @@
 
 - **Lossless `.rdp` engine:** Reads and writes UTF-16 LE BOM and UTF-8 `.rdp` files while preserving unknown keys, ordering, and `signature:s:` / `signscope:s:` integrity. Never injects non-Microsoft keys into `.rdp` files.
 - **Drift-proof monitor pinning:** Identifies physical monitors via Win32 `QueryDisplayConfig` (CCD / EDID / `monitorDevicePath`) + `EnumDisplayMonitors`, validates Windows' shared-edge contiguity rule, preserves remote-primary ordering, and resolves live `mstsc /l` IDs right before launch.
-- **On-demand offline WebView2 visual editor:** Native Windows 11 styling (`Segoe UI Variable`, automatic Dark/Light + Mica titlebar, 100% bundled offline with zero third-party CDNs) with a proportional live SVG monitor canvas, **Identify Monitors** screen flash, drive-letter redirection picker, client-side RemoteApp editor, live raw `.rdp` diff preview, signature inspector, and `.rdp` linter. Zero WebView2 process runs during CLI, `launch`, `sync`, or `tray`.
+- **On-demand offline WebView2 visual editor:** Native Windows 11 styling (`Segoe UI Variable`, automatic Dark/Light + Mica titlebar, 100% bundled offline with zero third-party CDNs) with a proportional live SVG monitor canvas, **Connections** quick-switcher (`Ctrl+Shift+O`) across recent, pinned, and watched `.rdp` files, **Identify Monitors** screen flash, drive-letter redirection picker, client-side RemoteApp editor, live raw `.rdp` diff preview, signature inspector, and `.rdp` linter. Zero WebView2 process runs during CLI, `launch`, `sync`, or `tray`.
 - **Windows 11 top-level context menu (`RdpCraft ▸`):** Native `IExplorerCommand` + `IEnumExplorerCommand` COM DLL (`rdpcraft_shell_ext.dll`) scoped strictly to `.rdp` files — *Launch on Pinned Monitors*, *Edit in RdpCraft…*, and conditional *Sign / Re-sign `.rdp` File*.
-- **Lightweight pure-Win32 tray watcher (`rdpcraft tray`):** Handles DisplayPort wake / sleep / dock monitor shuffles (`WM_DISPLAYCHANGE` + `WM_POWERBROADCAST` settle debounce), auto-syncs watched `.rdp` folders, snaps drifted single-monitor `mstsc.exe` (`TscShellContainerClass`) windows back (leaving seamless `RAIL_WINDOW` RemoteApps untouched), and offers 1-click multi-monitor seamless reconnect. Start, stop, or toggle Windows sign-in startup directly from the editor's **Tray Watcher** modal or `rdpcraft tray --start|--stop|--autostart on|off` (honoring GPO `TrayAutoStart`).
+- **Lightweight pure-Win32 tray watcher (`rdpcraft tray`):** Handles DisplayPort wake / sleep / dock monitor shuffles (`WM_DISPLAYCHANGE` + `WM_POWERBROADCAST` settle debounce), includes a cascading **Quick Launch ▸** submenu for your pinned, recent, and watched `.rdp` files, auto-syncs watched `.rdp` folders, snaps drifted single-monitor `mstsc.exe` (`TscShellContainerClass`) windows back (leaving seamless `RAIL_WINDOW` RemoteApps untouched), and offers 1-click multi-monitor seamless reconnect. Start, stop, or toggle Windows sign-in startup directly from the editor's **Tray Watcher** modal or `rdpcraft tray --start|--stop|--autostart on|off` (honoring GPO `TrayAutoStart`).
 - **Enterprise & GPO ready (zero custom admin backend):** WiX `.msi` for silent AD GPO Software Installation (`msiexec /qn`), Full & Sparse `.msix` templates, self-contained `HKLM` + `HKCU` Group Policy `.admx`/`.adml` templates, cert-rotation-safe `rdpsign.exe` support (April 2026 KB5083769 / KB5082200), optional scrubbed Windows Application Event Log audit events, and `rdpcraft doctor --json` for Intune Proactive Remediations.
 - **First-class CLI (`--json`, `--dry-run`, exit codes `0`/`1`/`2`):** Paired with a tiny `rdpcraft.com` console shim so PowerShell, CMD, Intune scripts, and agent shells get native stdout/stderr piping while GUI/Explorer/tray launches never flash a console window.
 - **Privacy & stewardship:** 100% local `.rdp` editing, zero telemetry/analytics, zero cloud AI SDKs or API keys, zero credential storage (Windows Credential Manager stays authoritative), zero third-party CDNs, and an optional 24h cached update check + opt-in SHA-256 verified MSI updater (`rdpcraft update --install` or in-app **Install Update**; never runs automatically in CLI/`launch`/`tray`; fully controllable via GPO `DisableUpdateCheck=1`, `DisableSelfUpdate=1`, or internal `UpdateFeedUrl`). See [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
@@ -54,10 +54,10 @@ Install a signed Full `.msix` per-user or provision machine-wide (all users) via
 
 ```powershell
 # Per-user install
-Add-AppxPackage -Path .\RdpCraft-0.1.6-x64.msix
+Add-AppxPackage -Path .\RdpCraft-0.1.7-x64.msix
 
 # Machine-wide provisioning (elevated / Intune / MDT)
-Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.6-x64.msix -SkipLicense
+Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.7-x64.msix -SkipLicense
 ```
 
 To re-pack and sign a Full `.msix` with your organization's internal Code Signing certificate (automatically matching `Publisher` to the certificate Subject DN):
@@ -73,7 +73,7 @@ To re-pack and sign a Full `.msix` with your organization's internal Code Signin
 Deploy silently via Active Directory GPO Software Installation, Intune Win32/LOB, or SCCM:
 
 ```powershell
-msiexec /i RdpCraft-0.1.6-x64.msi /qn /norestart
+msiexec /i RdpCraft-0.1.7-x64.msi /qn /norestart
 ```
 
 The MSI installs to `%ProgramFiles%\RdpCraft`, appends the install directory to system `PATH`, and registers the classic `HKLM` cascading `.rdp` context menu baseline.
@@ -92,7 +92,7 @@ rdpcraft shell-menu install --mode sparse --dev-mode
 
 # Or pre-build a signed sparse .msix centrally for fleet deployment:
 .\packaging\msix\Build-Msix.ps1 -Mode Sparse -CertThumbprint <SHA256_OR_SHA1_THUMBPRINT>
-Add-AppxPackage -Path .\RdpCraft-0.1.6-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
+Add-AppxPackage -Path .\RdpCraft-0.1.7-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
 ```
 
 ### Mode 3 — Portable ZIP (Zero-Admin)
@@ -193,6 +193,7 @@ Every read/lint/sync/diagnostic command supports `--json` and deterministic exit
 ### Visual Editor Keyboard Shortcuts
 
 - `Ctrl+K` or `/` — Fuzzy search across all standard, hidden, and RemoteApp `.rdp` keys
+- `Ctrl+Shift+O` — Open the **Connections** quick-switcher (recent, pinned, and watched `.rdp` files)
 - `Ctrl+S` — Save `.rdp` file (with signature-invalidation guardrail)
 - `Ctrl+Enter` — Save & launch immediately on pinned monitors
 - `Ctrl+D` — Toggle live raw `.rdp` diff preview drawer (highlights `signscope`-covered keys)
@@ -209,7 +210,7 @@ RdpCraft embeds zero cloud AI SDKs, zero API keys, and makes zero outbound netwo
   <summary>Copy setup &amp; Enterprise GPO rollout prompt for your own AI assistant (BYO-Agent)</summary>
 
 ```text
-You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.6), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
+You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.7), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
 
 Security & safety rules:
 - Never ask for real passwords, internal hostnames, private LAN IPs, usernames, or private signing keys; use RFC 5737 placeholders (`192.0.2.x`, `host-1.example.invalid`) and cert-store thumbprint placeholders (`<SHA256_THUMBPRINT>`).
@@ -258,7 +259,7 @@ cargo build --workspace --release --locked
 
 # Build WiX MSI and validate Windows Installer ICEs
 .\packaging\wix\Build-Msi.ps1
-wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.6-x64.msi
+wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.7-x64.msi
 
 # Build Full and Sparse MSIX packages
 .\packaging\msix\Build-Msix.ps1 -Mode Full

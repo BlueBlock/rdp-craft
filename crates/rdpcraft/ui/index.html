@@ -53,6 +53,7 @@
         </div>
 
         <div class="action-bar">
+          <button id="btn-connections" class="btn btn-ghost" type="button" title="Switch between recent, pinned, and watched .rdp connections (Ctrl+Shift+O)">Connections</button>
           <button id="btn-new" class="btn btn-ghost" type="button" title="Create new .rdp file (or clone Default.rdp)">New</button>
           <button id="btn-open" class="btn btn-ghost" type="button" title="Open an existing .rdp file">Open</button>
           <button id="btn-diff" class="btn btn-secondary" type="button" title="Toggle live raw .rdp diff preview (Ctrl+D)">
@@ -228,7 +229,7 @@
       </div>
       <div class="footer-right">
         <button id="btn-open-tray" class="btn btn-link" type="button">Tray Watcher</button>
-        <button id="btn-open-shell-menu" class="btn btn-link" type="button">Win11 Menu</button>
+        <button id="btn-open-shell-menu" class="btn btn-link" type="button">Win11 Menu<span id="shell-menu-dot" class="footer-dot hidden" aria-hidden="true"></span></button>
         <button id="btn-check-updates" class="btn btn-link" type="button">Check for Updates</button>
         <button id="btn-open-policy" class="btn btn-link" type="button">Effective Policy</button>
         <button id="btn-open-guide" class="btn btn-link" type="button">Quick Guide</button>
@@ -252,7 +253,7 @@
       <div class="update-summary-grid">
         <div class="update-stat">
           <span class="summary-label">Installed Version</span>
-          <strong id="update-current-ver">v0.1.6</strong>
+          <strong id="update-current-ver">v0.1.7</strong>
         </div>
         <div class="update-stat">
           <span class="summary-label">Latest Available</span>
@@ -356,6 +357,31 @@
         <button id="btn-enable-win11-menu" class="btn btn-primary" type="button">Enable Win11 Top-Level Menu</button>
         <button id="btn-remove-win11-menu" class="btn btn-secondary hidden" type="button">Remove Win11 Menu</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Connections Quick-Switcher Modal (Recent, Pinned & Watched .rdp files) -->
+  <div id="connections-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="connections-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="drawer-title-wrap">
+          <h3 id="connections-modal-title">Connections</h3>
+          <span id="connections-count-pill" class="pill pill-neutral">0 saved</span>
+        </div>
+        <button class="btn btn-ghost modal-close" data-close="connections-modal" type="button">Close <kbd>Esc</kbd></button>
+      </div>
+
+      <div class="conn-toolbar">
+        <input id="conn-search" class="input-search" type="search" placeholder="Filter by file name, folder, or host..." aria-label="Filter saved connections" />
+        <div class="conn-filters" role="group" aria-label="Filter connections">
+          <button class="conn-filter-btn active" data-conn-filter="all" type="button">All</button>
+          <button class="conn-filter-btn" data-conn-filter="pinned" type="button">Pinned</button>
+          <button class="conn-filter-btn" data-conn-filter="recent" type="button">Recent</button>
+          <button class="conn-filter-btn" data-conn-filter="watched" type="button">Watched</button>
+        </div>
+      </div>
+
+      <div id="connections-list" class="conn-list"></div>
     </div>
   </div>
 

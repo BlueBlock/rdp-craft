@@ -5,6 +5,7 @@
 //! and endpoint health checks (`rdpcraft doctor`).
 
 pub mod audit;
+pub mod connections;
 pub mod displays;
 pub mod doctor;
 pub mod drives;

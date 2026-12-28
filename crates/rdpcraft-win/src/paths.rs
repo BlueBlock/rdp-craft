@@ -22,6 +22,11 @@ pub fn user_bindings_path() -> PathBuf {
     user_config_dir().join("bindings.toml")
 }
 
+/// Path to `%APPDATA%\RdpCraft\recent.json`.
+pub fn user_recent_path() -> PathBuf {
+    user_config_dir().join("recent.json")
+}
+
 /// Path to optional portable sidecar `<file>.rdp.toml` next to an `.rdp` file.
 pub fn sidecar_path_for(rdp_path: &Path) -> PathBuf {
     let mut os = rdp_path.as_os_str().to_os_string();
