@@ -1,6 +1,6 @@
 # RdpCraft — V1 Specification
 
-> **Status:** Approved — Slices 1–4 complete; Slice 5 remaining
+> **Status:** Complete — V1 (Slices 1–5 implemented and verified; ready for `v0.1.0`)
 > **Repository:** `C:\source\rdp-craft` (`BlueBlock/rdp-craft`)
 > **License:** Dual `MIT OR Apache-2.0` (`LICENSE-MIT` + `LICENSE-APACHE`)
 > **Stack:** Rust workspace (`rdpcraft.exe`, `rdpcraft.com` console shim, `rdpcraft-shell-ext.dll`) + on-demand native Windows `WebView2` (`wry`, 100% bundled offline, zero CDNs)
@@ -169,7 +169,7 @@ All three distribution modes ship **the exact same Rust binaries** and build wit
 - [x] **Slice 2 — Win11 Top-Level Context Menu POC (`90ad2df`):** `rdpcraft_shell_ext.dll` (`IExplorerCommand` + `IEnumExplorerCommand`) + `AppxManifest.xml` + `rdpcraft shell-menu` BYOC/self-sign/DevMode registration verified live on `.rdp` files in Windows 11 Explorer and via COM ABI smoke tests.
 - [x] **Slice 3 — Polished Offline WebView2 Editor & `launch`/`sign` (`d0afb3e`):** On-demand `wry` WebView2 UI (bundled 100% offline, zero CDNs, `Segoe UI Variable`, Dark/Light + Mica, proportional SVG monitor canvas, **Identify Monitors** flash, **New/Clone**, drive-letter picker, RemoteApp section, live raw `.rdp` diff preview, signature status, optional `rdpsign.exe`, scoped scrubbed `Copy AI Prompt`) + automated Playwright Web UI verification (14/14 checks: clipboard redaction, delimiter breakout, WCAG AA contrast in Dark & Light modes, offline HTML screenshot gallery).
 - [x] **Slice 4 — Tray Watcher & Re-Anchor (`b76206b`):** Pure-Win32 tray resident (`WM_DISPLAYCHANGE` + wake debounce) + watched-folder auto-sync + live single-monitor snap-back (`RAIL_WINDOW`-safe) + 1-click multi-monitor re-anchor + `sessions`/`reanchor` CLI + optional Windows Application Event Log & local JSONL audit events.
-- [ ] **Slice 5 — Packaging, GPO ADMX & CI:** WiX `.msi` (silent `msiexec /qn`), full/sparse `.msix` templates, `RdpCraft.admx`/`.adml`, GitHub Actions CI + CodeQL Rust + SHA-256 checksums/attestations, collapsible README agent-setup prompt, and final `v0.1.0` readiness.
+- [x] **Slice 5 — Packaging, GPO ADMX & CI:** WiX `.msi` (`packaging/wix/RdpCraft.wxs` + `Build-Msi.ps1`, silent `msiexec /qn`, ICE-validated), Full & Sparse `.msix` packaging script (`packaging/msix/Build-Msix.ps1`, strict `makeappx.exe` + `signtool.exe`), self-contained `HKLM`+`HKCU` `RdpCraft.admx`/`.adml` (`packaging/gpo/` + validator), GitHub Actions CI + CodeQL Rust + `zizmor` + tag-gated Release workflow with `SHA256SUMS` & SLSA build provenance attestations, full `README.md` with collapsible BYO-Agent setup prompt, and final `v0.1.0` readiness.
 
 ---
 
@@ -199,6 +199,6 @@ All three distribution modes ship **the exact same Rust binaries** and build wit
 
 ---
 
-## 9. Approval Gate
+## 9. V1 Completion Status
 
-Reply **approved** (or click **Proceed**) to initialize `C:\source\rdp-craft` and begin **Slice 1**.
+All five v1 implementation and verification slices are complete and verified locally (`cargo test --workspace --locked`, `cargo clippy --workspace --all-targets -- -D warnings`, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked`, GPO ADMX/ADML validation, WiX `.msi` build + ICE validation, and Full + Sparse `.msix` `makeappx.exe` packaging). Ready to publish `BlueBlock/rdp-craft` and cut `v0.1.0`.

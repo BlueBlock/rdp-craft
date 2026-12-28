@@ -1,0 +1,105 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="RdpCraft"
+      Manufacturer="BlueBlock"
+      Version="$(var.Version)"
+      UpgradeCode="A7D84E21-5F3C-4B92-8E14-9C6D3A2B1F01"
+      Scope="perMachine"
+      InstallerVersion="500"
+      Compressed="yes">
+
+    <SummaryInformation
+        Description="RdpCraft — Windows .rdp editor, drift-proof monitor anchor, and Enterprise GPO launcher"
+        Manufacturer="BlueBlock" />
+
+    <MajorUpgrade
+        Schedule="afterInstallInitialize"
+        DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="RdpCraftProductIcon" SourceFile="$(var.AssetsDir)\rdpcraft.ico" />
+    <Property Id="ARPPRODUCTICON" Value="RdpCraftProductIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/BlueBlock/rdp-craft" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/BlueBlock/rdp-craft/issues" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="RdpCraft" />
+    </StandardDirectory>
+
+    <Feature Id="MainFeature" Title="RdpCraft" Level="1">
+      <ComponentGroupRef Id="ProductBinaries" />
+      <ComponentGroupRef Id="SystemIntegration" />
+    </Feature>
+  </Package>
+
+  <Fragment>
+    <ComponentGroup Id="ProductBinaries" Directory="INSTALLFOLDER">
+      <Component Id="RdpCraftExeComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4101">
+        <File Id="RdpCraftExe" Source="$(var.StageDir)\rdpcraft.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="RdpCraftComComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4102">
+        <File Id="RdpCraftCom" Source="$(var.StageDir)\rdpcraft.com" KeyPath="yes" />
+      </Component>
+
+      <Component Id="RdpCraftShellExtComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4103">
+        <File Id="RdpCraftShellExtDll" Source="$(var.StageDir)\rdpcraft_shell_ext.dll" KeyPath="yes" />
+      </Component>
+
+      <Component Id="RdpCraftIconComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4104">
+        <File Id="RdpCraftIco" Source="$(var.StageDir)\rdpcraft.ico" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+
+  <Fragment>
+    <ComponentGroup Id="SystemIntegration" Directory="INSTALLFOLDER">
+      <!-- Cleanly append install dir to machine PATH and remove on uninstall -->
+      <Component Id="MachinePathComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4201">
+        <RegistryValue
+            Root="HKLM"
+            Key="Software\RdpCraft"
+            Name="InstallPath"
+            Type="string"
+            Value="[INSTALLFOLDER]"
+            KeyPath="yes" />
+        <Environment
+            Id="RdpCraftMachinePath"
+            Name="PATH"
+            Value="[INSTALLFOLDER]"
+            Permanent="no"
+            Part="last"
+            Action="set"
+            System="yes" />
+      </Component>
+
+      <!-- Classic HKLM cascading .rdp context menu baseline (matches rdpcraft-win::shell_menu) -->
+      <Component Id="ClassicShellMenuComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4202">
+        <RegistryKey Root="HKLM" Key="Software\Classes\RDP.File\shell\RdpCraft">
+          <RegistryValue Name="MUIVerb" Type="string" Value="RdpCraft" KeyPath="yes" />
+          <RegistryValue Name="SubCommands" Type="string" Value="" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]rdpcraft.ico" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\RDP.File\shell\RdpCraft\shell\01_launch">
+          <RegistryValue Name="MUIVerb" Type="string" Value="Launch on Pinned Monitors" />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]rdpcraft.ico" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\RDP.File\shell\RdpCraft\shell\01_launch\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]rdpcraft.exe&quot; launch &quot;%1&quot;" />
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\RDP.File\shell\RdpCraft\shell\02_edit">
+          <RegistryValue Name="MUIVerb" Type="string" Value="Edit in RdpCraft..." />
+          <RegistryValue Name="Icon" Type="string" Value="[INSTALLFOLDER]rdpcraft.ico" />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\RDP.File\shell\RdpCraft\shell\02_edit\command">
+          <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]rdpcraft.exe&quot; edit &quot;%1&quot;" />
+        </RegistryKey>
+      </Component>
+    </ComponentGroup>
+  </Fragment>
+</Wix>

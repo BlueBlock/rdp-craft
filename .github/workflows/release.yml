@@ -1,0 +1,192 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify Workspace & Templates
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Run workspace tests
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy (warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check rustdoc warnings
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
+      - name: Validate embedded UI JavaScript syntax
+        run: node --check crates/rdpcraft/ui/app.js
+
+      - name: Validate GPO ADMX and ADML templates
+        shell: pwsh
+        run: ./packaging/gpo/Test-GpoTemplates.ps1
+
+  build-release-assets:
+    name: Build Portable ZIP, WiX MSI, MSIX & GPO Templates
+    needs: verify
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+
+      - name: Build Windows release binaries (no rust-cache)
+        run: cargo build --workspace --release --locked
+
+      - name: Install pinned WiX Toolset CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          dotnet tool update --global wix --version 7.0.0
+
+      - name: Package release deliverables and SHA256SUMS
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+
+          if ($env:REF_TYPE -eq "tag" -and $env:REF_NAME -match '^v') {
+              $ver = $env:REF_NAME -replace '^v', ''
+          } else {
+              $cargoToml = Get-Content -Raw Cargo.toml
+              if ($cargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+                  $ver = $Matches[1]
+              } else {
+                  throw "Could not determine version from Cargo.toml"
+              }
+          }
+
+          $dist = Join-Path (Get-Location).Path "dist"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          # 1. Portable ZIP
+          $portableStage = Join-Path $dist "portable-stage"
+          New-Item -ItemType Directory -Force -Path $portableStage | Out-Null
+          Copy-Item target\release\rdpcraft.exe $portableStage\rdpcraft.exe
+          Copy-Item target\release\rdpcraft-shim.exe $portableStage\rdpcraft.com
+          Copy-Item target\release\rdpcraft_shell_ext.dll $portableStage\rdpcraft_shell_ext.dll
+          Copy-Item packaging\assets\rdpcraft.ico $portableStage\rdpcraft.ico
+          Copy-Item README.md, SECURITY.md, LICENSE-MIT, LICENSE-APACHE $portableStage\
+          $portableZip = Join-Path $dist "RdpCraft-$ver-windows-x64-portable.zip"
+          Compress-Archive -Path "$portableStage\*" -DestinationPath $portableZip -Force
+          Remove-Item -LiteralPath $portableStage -Recurse -Force
+
+          # 2. WiX MSI (validated with ICEs)
+          $msiPath = Join-Path $dist "RdpCraft-$ver-x64.msi"
+          ./packaging/wix/Build-Msi.ps1 -Version $ver -OutFile $msiPath
+          wix --acceptEula wix7 msi validate $msiPath
+
+          # 3. Full MSIX & Sparse MSIX
+          $msixFull = Join-Path $dist "RdpCraft-$ver-x64.msix"
+          $msixSparse = Join-Path $dist "RdpCraft-$ver-x64-sparse.msix"
+          ./packaging/msix/Build-Msix.ps1 -Mode Full -Version $ver -OutFile $msixFull
+          ./packaging/msix/Build-Msix.ps1 -Mode Sparse -Version $ver -OutFile $msixSparse
+
+          # 4. Enterprise GPO ADMX/ADML Templates ZIP
+          $gpoStage = Join-Path $dist "gpo-stage"
+          New-Item -ItemType Directory -Force -Path (Join-Path $gpoStage "en-US") | Out-Null
+          Copy-Item packaging\gpo\RdpCraft.admx $gpoStage\RdpCraft.admx
+          Copy-Item packaging\gpo\en-US\RdpCraft.adml $gpoStage\en-US\RdpCraft.adml
+          $gpoZip = Join-Path $dist "RdpCraft-GPO-Templates.zip"
+          Compress-Archive -Path "$gpoStage\*" -DestinationPath $gpoZip -Force
+          Remove-Item -LiteralPath $gpoStage -Recurse -Force
+
+          # 5. SHA256SUMS (standard two-space sha256sum format, LF line endings)
+          $files = Get-ChildItem -LiteralPath $dist -File | Sort-Object Name
+          $lines = foreach ($f in $files) {
+              $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($f.Name)"
+          }
+          [System.IO.File]::WriteAllText(
+              (Join-Path $dist "SHA256SUMS"),
+              (($lines -join "`n") + "`n"),
+              [System.Text.UTF8Encoding]::new($false)
+          )
+          Get-Content (Join-Path $dist "SHA256SUMS")
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-x64
+          path: dist/*
+          retention-days: 7
+
+  publish-release-assets:
+    name: Attest & Publish GitHub Release
+    needs: build-release-assets
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-windows-x64
+          path: dist
+
+      - name: Verify SHA256SUMS integrity
+        working-directory: dist
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c SHA256SUMS
+
+      - name: Generate SLSA build provenance attestation
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: "dist/RdpCraft-*"
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${GITHUB_REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --repo "${GITHUB_REPO}" --clobber
+          else
+            gh release create "${TAG}" dist/* --repo "${GITHUB_REPO}" --title "${TAG}" --generate-notes
+          fi

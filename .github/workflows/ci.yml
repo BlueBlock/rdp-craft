@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows-workspace:
+    name: Build, Test, Clippy, Rustdoc & Packaging (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run workspace unit and COM integration tests
+        run: cargo test --workspace --locked
+
+      - name: Run Clippy across workspace (warnings denied)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Check rustdoc warnings across workspace
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps --locked
+
+      - name: Validate embedded WebView2 UI JavaScript syntax
+        run: node --check crates/rdpcraft/ui/app.js
+
+      - name: Validate GPO ADMX and ADML templates
+        shell: pwsh
+        run: ./packaging/gpo/Test-GpoTemplates.ps1
+
+      - name: Build release binaries and smoke-test MSI / MSIX packaging
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo build --workspace --release --locked
+          dotnet tool update --global wix --version 7.0.0
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          ./packaging/wix/Build-Msi.ps1
+          wix --acceptEula wix7 msi validate (Get-Item target/msi/RdpCraft-*-x64.msi).FullName
+          ./packaging/msix/Build-Msix.ps1 -Mode Full
+          ./packaging/msix/Build-Msix.ps1 -Mode Sparse
+
+  core-linux:
+    name: Pure-Rust Core Check (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3 # zizmor: ignore[cache-poisoning]
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Run rdpcraft-core tests on Linux
+        run: cargo test -p rdpcraft-core --locked
+
+      - name: Run Clippy on rdpcraft-core
+        run: cargo clippy -p rdpcraft-core --all-targets -- -D warnings
+
+      - name: Check rustdoc warnings on rdpcraft-core
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc -p rdpcraft-core --no-deps --locked

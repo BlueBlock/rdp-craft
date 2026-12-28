@@ -1,0 +1,231 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                   xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                   revision="1.0"
+                   schemaVersion="1.0"
+                   xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="rdpcraft" namespace="BlueBlock.Policies.RdpCraft" />
+  </policyNamespaces>
+
+  <resources minRequiredRevision="1.0" />
+
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_Windows10_11" displayName="$(string.SUPPORTED_Windows10_11)" />
+    </definitions>
+  </supportedOn>
+
+  <categories>
+    <category name="RdpCraft" displayName="$(string.Cat_RdpCraft)" explainText="$(string.Cat_RdpCraft_Explain)" />
+  </categories>
+
+  <policies>
+    <!-- 1. RdpSignCertThumbprint (REG_SZ) -->
+    <policy name="RdpSignCertThumbprint"
+            class="Both"
+            displayName="$(string.RdpSignCertThumbprint_Name)"
+            explainText="$(string.RdpSignCertThumbprint_Explain)"
+            presentation="$(presentation.RdpSignCertThumbprint_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <text id="RdpSignCertThumbprint_Text" valueName="RdpSignCertThumbprint" required="true" maxLength="128" />
+      </elements>
+    </policy>
+
+    <!-- 2. AllowedSigningThumbprints (REG_MULTI_SZ) -->
+    <policy name="AllowedSigningThumbprints"
+            class="Both"
+            displayName="$(string.AllowedSigningThumbprints_Name)"
+            explainText="$(string.AllowedSigningThumbprints_Explain)"
+            presentation="$(presentation.AllowedSigningThumbprints_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <multiText id="AllowedSigningThumbprints_MultiText" valueName="AllowedSigningThumbprints" />
+      </elements>
+    </policy>
+
+    <!-- 3. RequireSignedRdp (REG_DWORD) -->
+    <policy name="RequireSignedRdp"
+            class="Both"
+            displayName="$(string.RequireSignedRdp_Name)"
+            explainText="$(string.RequireSignedRdp_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="RequireSignedRdp">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 4. DisplayKeysOnly (REG_DWORD) -->
+    <policy name="DisplayKeysOnly"
+            class="Both"
+            displayName="$(string.DisplayKeysOnly_Name)"
+            explainText="$(string.DisplayKeysOnly_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="DisplayKeysOnly">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 5. EnforcedRdpKeys (REG_MULTI_SZ) -->
+    <policy name="EnforcedRdpKeys"
+            class="Both"
+            displayName="$(string.EnforcedRdpKeys_Name)"
+            explainText="$(string.EnforcedRdpKeys_Explain)"
+            presentation="$(presentation.EnforcedRdpKeys_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <multiText id="EnforcedRdpKeys_MultiText" valueName="EnforcedRdpKeys" />
+      </elements>
+    </policy>
+
+    <!-- 6. DefaultTemplatePath (REG_SZ) -->
+    <policy name="DefaultTemplatePath"
+            class="Both"
+            displayName="$(string.DefaultTemplatePath_Name)"
+            explainText="$(string.DefaultTemplatePath_Explain)"
+            presentation="$(presentation.DefaultTemplatePath_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <text id="DefaultTemplatePath_Text" valueName="DefaultTemplatePath" required="true" maxLength="1024" />
+      </elements>
+    </policy>
+
+    <!-- 7. WatchedDirectories (REG_MULTI_SZ) -->
+    <policy name="WatchedDirectories"
+            class="Both"
+            displayName="$(string.WatchedDirectories_Name)"
+            explainText="$(string.WatchedDirectories_Explain)"
+            presentation="$(presentation.WatchedDirectories_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <multiText id="WatchedDirectories_MultiText" valueName="WatchedDirectories" />
+      </elements>
+    </policy>
+
+    <!-- 8. TrayAutoStart (REG_DWORD) -->
+    <policy name="TrayAutoStart"
+            class="Both"
+            displayName="$(string.TrayAutoStart_Name)"
+            explainText="$(string.TrayAutoStart_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="TrayAutoStart">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 9. DisableLiveWindowMove (REG_DWORD) -->
+    <policy name="DisableLiveWindowMove"
+            class="Both"
+            displayName="$(string.DisableLiveWindowMove_Name)"
+            explainText="$(string.DisableLiveWindowMove_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="DisableLiveWindowMove">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 10. DisableAiPromptCopy (REG_DWORD) -->
+    <policy name="DisableAiPromptCopy"
+            class="Both"
+            displayName="$(string.DisableAiPromptCopy_Name)"
+            explainText="$(string.DisableAiPromptCopy_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="DisableAiPromptCopy">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 11. AuditEventLogEnabled (REG_DWORD) -->
+    <policy name="AuditEventLogEnabled"
+            class="Both"
+            displayName="$(string.AuditEventLogEnabled_Name)"
+            explainText="$(string.AuditEventLogEnabled_Explain)"
+            key="Software\Policies\RdpCraft"
+            valueName="AuditEventLogEnabled">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+
+    <!-- 12. LogLevel (REG_SZ) -->
+    <policy name="LogLevel"
+            class="Both"
+            displayName="$(string.LogLevel_Name)"
+            explainText="$(string.LogLevel_Explain)"
+            presentation="$(presentation.LogLevel_Pres)"
+            key="Software\Policies\RdpCraft">
+      <parentCategory ref="RdpCraft" />
+      <supportedOn ref="SUPPORTED_Windows10_11" />
+      <elements>
+        <enum id="LogLevel_Enum" valueName="LogLevel" required="true">
+          <item displayName="$(string.LogLevel_Debug)">
+            <value>
+              <string>debug</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Info)">
+            <value>
+              <string>info</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Warn)">
+            <value>
+              <string>warn</string>
+            </value>
+          </item>
+          <item displayName="$(string.LogLevel_Error)">
+            <value>
+              <string>error</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+  </policies>
+</policyDefinitions>

@@ -1,41 +1,238 @@
 # RdpCraft
 
-**Windows `.rdp` file editor, drift-proof monitor anchor, Win11 top-level context menu, and zero-backend Enterprise GPO launcher** — built in Rust.
+**Windows `.rdp` file editor, drift-proof physical monitor anchor, Win11 top-level context menu, and zero-backend Enterprise GPO launcher** — built in Rust.
 
-> **Status:** Active v1 development (Slices 1–4 complete: Core, Win32 Display Engine, CLI, Win11 Top-Level Context Menu, Offline WebView2 Visual Editor, and Pure-Win32 Tray Watcher). See [docs/v1-spec.md](docs/v1-spec.md).
+[![CI](https://github.com/BlueBlock/rdp-craft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/BlueBlock/rdp-craft/actions/workflows/ci.yml)
+[![CodeQL](https://github.com/BlueBlock/rdp-craft/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/BlueBlock/rdp-craft/actions/workflows/codeql.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+
+---
 
 ## Highlights
 
-- **Lossless `.rdp` engine:** Reads and writes UTF-16 LE BOM and UTF-8 `.rdp` files while preserving unknown keys, ordering, and `signature:s:` / `signscope:s:` integrity.
-- **Drift-proof monitor pinning:** Identifies physical monitors via Win32 `QueryDisplayConfig` (CCD / EDID / `monitorDevicePath`) + `EnumDisplayMonitors`, validates Windows' edge-contiguity rule, and resolves live `mstsc /l` indices at launch time.
-- **First-class CLI (`--json` & `--dry-run`):** `rdpcraft displays`, `inspect`, `lint`, `policy`, and `doctor` work cleanly in PowerShell, Intune Proactive Remediations, and agent workflows via `rdpcraft.com` + `rdpcraft.exe`.
-- **Enterprise & GPO ready (zero admin backend):** `HKLM` / `HKCU` Group Policy precedence, cert-rotation-safe `rdpsign.exe` verification, and deterministic exit codes (`0` clean, `1` warning/drift, `2` error).
-- **Privacy & stewardship:** 100% local, zero telemetry, zero credential storage (Windows Credential Manager stays authoritative), zero third-party CDNs. See [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
+- **Lossless `.rdp` engine:** Reads and writes UTF-16 LE BOM and UTF-8 `.rdp` files while preserving unknown keys, ordering, and `signature:s:` / `signscope:s:` integrity. Never injects non-Microsoft keys into `.rdp` files.
+- **Drift-proof monitor pinning:** Identifies physical monitors via Win32 `QueryDisplayConfig` (CCD / EDID / `monitorDevicePath`) + `EnumDisplayMonitors`, validates Windows' shared-edge contiguity rule, preserves remote-primary ordering, and resolves live `mstsc /l` IDs right before launch.
+- **On-demand offline WebView2 visual editor:** Native Windows 11 styling (`Segoe UI Variable`, automatic Dark/Light + Mica titlebar, 100% bundled offline with zero third-party CDNs) with a proportional live SVG monitor canvas, **Identify Monitors** screen flash, drive-letter redirection picker, client-side RemoteApp editor, live raw `.rdp` diff preview, signature inspector, and `.rdp` linter. Zero WebView2 process runs during CLI, `launch`, `sync`, or `tray`.
+- **Windows 11 top-level context menu (`RdpCraft ▸`):** Native `IExplorerCommand` + `IEnumExplorerCommand` COM DLL (`rdpcraft_shell_ext.dll`) scoped strictly to `.rdp` files — *Launch on Pinned Monitors*, *Edit in RdpCraft…*, and conditional *Sign / Re-sign `.rdp` File*.
+- **Lightweight pure-Win32 tray watcher (`rdpcraft tray`):** Handles DisplayPort wake / sleep / dock monitor shuffles (`WM_DISPLAYCHANGE` + `WM_POWERBROADCAST` settle debounce), auto-syncs watched `.rdp` folders, snaps drifted single-monitor `mstsc.exe` (`TscShellContainerClass`) windows back (leaving seamless `RAIL_WINDOW` RemoteApps untouched), and offers 1-click multi-monitor seamless reconnect.
+- **Enterprise & GPO ready (zero custom admin backend):** WiX `.msi` for silent AD GPO Software Installation (`msiexec /qn`), Full & Sparse `.msix` templates, self-contained `HKLM` + `HKCU` Group Policy `.admx`/`.adml` templates, cert-rotation-safe `rdpsign.exe` support (April 2026 KB5083769 / KB5082200), optional scrubbed Windows Application Event Log audit events, and `rdpcraft doctor --json` for Intune Proactive Remediations.
+- **First-class CLI (`--json`, `--dry-run`, exit codes `0`/`1`/`2`):** Paired with a tiny `rdpcraft.com` console shim so PowerShell, CMD, Intune scripts, and agent shells get native stdout/stderr piping while GUI/Explorer/tray launches never flash a console window.
+- **Privacy & stewardship:** 100% local, zero telemetry/phone-home, zero cloud AI SDKs or API keys, zero credential storage (Windows Credential Manager stays authoritative), zero third-party CDNs. See [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
 
-## Quick CLI Usage (Slices 1–2)
+---
+
+## Distribution & Installation Modes
+
+All three distribution modes ship the exact same Rust binaries (`rdpcraft.exe`, `rdpcraft.com`, `rdpcraft_shell_ext.dll`, `rdpcraft.ico`) and build with 100% open-source / Windows SDK tooling. Official release archives on GitHub Releases include `SHA256SUMS` and GitHub SLSA build provenance attestations.
+
+| Mode | Release Artifact | Best For | Windows 11 Top-Level Menu |
+|---|---|---|---|
+| **1. Full MSIX** | `RdpCraft-<ver>-x64.msix` | Microsoft Store / SignPath / Intune `Add-AppxProvisionedPackage` | Native out of the box |
+| **2. Enterprise / BYOC + WiX `.msi`** | `RdpCraft-<ver>-x64.msi` + `RdpCraft-<ver>-x64-sparse.msix` | Classic AD GPO Software Installation (`msiexec /qn`), Store-blocked Enterprise PKI (ADCS), & personal self-signed Win11 setups | Supported via internal-CA or self-signed sparse/full `.msix`; classic `HKLM` menu always registered as baseline |
+| **3. Portable ZIP** | `RdpCraft-<ver>-windows-x64-portable.zip` | No-admin / locked-down endpoints & USB toolkits | Zero-admin `HKCU` classic menu fallback (*Show more options* on Win11; top-level on Win10) |
+
+### Mode 1 — Full MSIX (Intune / Store / SignPath)
+
+Install a signed Full `.msix` per-user or provision machine-wide (all users) via Intune / SCCM:
 
 ```powershell
-# Inspect live physical displays, EDID/device paths, DPI, and predicted mstsc /l IDs
-rdpcraft displays
-rdpcraft displays --json
+# Per-user install
+Add-AppxPackage -Path .\RdpCraft-0.1.0-x64.msix
 
-# Inspect parsed keys, RemoteApp status, and signature/signscope state of an .rdp file
-rdpcraft inspect .\server.rdp --json
+# Machine-wide provisioning (elevated / Intune / MDT)
+Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.0-x64.msix -SkipLicense
+```
 
-# Lint an .rdp file against live displays and active GPO policies
-rdpcraft lint .\server.rdp --json
+To re-pack and sign a Full `.msix` with your organization's internal Code Signing certificate (automatically matching `Publisher` to the certificate Subject DN):
 
-# Register Windows 11 top-level cascading context menu on .rdp files
-rdpcraft shell-menu install --mode sparse --dev-mode          # Developer Mode (no cert)
-rdpcraft shell-menu install --mode sparse --self-sign         # Personal local self-signed cert
-rdpcraft shell-menu install --mode sparse --cert-thumbprint <THUMBPRINT> # Enterprise PKI / ADCS
-rdpcraft shell-menu install --mode classic --scope user       # Zero-admin HKCU fallback
-rdpcraft shell-menu status --json
+```powershell
+.\packaging\msix\Build-Msix.ps1 -Mode Full -CertThumbprint <SHA256_OR_SHA1_THUMBPRINT>
+# Or with a PFX file (reads password from -PfxPassword or $env:MSIX_PFX_PASSWORD):
+.\packaging\msix\Build-Msix.ps1 -Mode Full -PfxPath .\corp-signing.pfx
+```
 
-# Inspect effective HKLM / HKCU GPO policies and run endpoint health checks
+### Mode 2 — Enterprise WiX `.msi` & BYOC Sparse `.msix`
+
+Deploy silently via Active Directory GPO Software Installation, Intune Win32/LOB, or SCCM:
+
+```powershell
+msiexec /i RdpCraft-0.1.0-x64.msi /qn /norestart
+```
+
+The MSI installs to `%ProgramFiles%\RdpCraft`, appends the install directory to system `PATH`, and registers the classic `HKLM` cascading `.rdp` context menu baseline.
+
+To add the **Windows 11 top-level cascading menu (`RdpCraft ▸`)** on top of an MSI or portable install:
+
+```powershell
+# Enterprise PKI / ADCS Code Signing cert (auto-templates Publisher from cert Subject)
+rdpcraft shell-menu install --mode sparse --cert-thumbprint <SHA256_OR_SHA1_THUMBPRINT>
+
+# Personal workstation: generate/reuse a local self-signed Code Signing cert
+rdpcraft shell-menu install --mode sparse --self-sign
+
+# Developer workstation (Windows Developer Mode enabled; zero cert required)
+rdpcraft shell-menu install --mode sparse --dev-mode
+
+# Or pre-build a signed sparse .msix centrally for fleet deployment:
+.\packaging\msix\Build-Msix.ps1 -Mode Sparse -CertThumbprint <SHA256_OR_SHA1_THUMBPRINT>
+Add-AppxPackage -Path .\RdpCraft-0.1.0-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
+```
+
+### Mode 3 — Portable ZIP (Zero-Admin)
+
+Extract `RdpCraft-<ver>-windows-x64-portable.zip` to any writable folder and optionally register the zero-admin `HKCU` cascading `.rdp` context menu:
+
+```powershell
+.\rdpcraft shell-menu install --mode classic --scope user
+.\rdpcraft doctor --json
+```
+
+---
+
+## Enterprise Group Policy (ADMX / ADML) Rollout
+
+Download `RdpCraft-GPO-Templates.zip` from GitHub Releases (or copy from [`packaging/gpo/`](packaging/gpo/)). The template is 100% self-contained (zero external `Windows.admx` dependencies) and supports **both** Computer Configuration and User Configuration (`class="Both"`).
+
+1. **Active Directory Central Store:** Copy `RdpCraft.admx` to `\\<domain>\SYSVOL\<domain>\Policies\PolicyDefinitions\` and `en-US\RdpCraft.adml` to `\\<domain>\SYSVOL\<domain>\Policies\PolicyDefinitions\en-US\`.
+2. **Local Group Policy (`gpedit.msc`):** Copy `RdpCraft.admx` to `C:\Windows\PolicyDefinitions\` and `en-US\RdpCraft.adml` to `C:\Windows\PolicyDefinitions\en-US\`.
+3. **Microsoft Intune:** Upload `RdpCraft.admx` and `en-US\RdpCraft.adml` under **Devices → Configuration → Import ADMX**.
+4. Configure policies under **Computer Configuration** or **User Configuration → Administrative Templates → RdpCraft**.
+
+**Policy & Binding Precedence:**
+`HKLM\Software\Policies\RdpCraft` (Computer GPO) → `HKCU\Software\Policies\RdpCraft` (User GPO) → `%APPDATA%\RdpCraft\config.toml` / `bindings.toml` → adjacent `<file>.rdp.toml` portable sidecar → raw `.rdp` defaults.
+
+| Policy Value Name | Registry Type | Purpose |
+|---|---|---|
+| `RdpSignCertThumbprint` | `REG_SZ` | SHA-256 (recommended) or SHA-1 cert thumbprint passed to `rdpsign.exe`; unlocks the conditional Win11 Explorer *Sign / Re-sign* verb |
+| `AllowedSigningThumbprints` | `REG_MULTI_SZ` | Accepted thumbprints for zero-downtime corporate signing cert rotation |
+| `RequireSignedRdp` | `REG_DWORD` | Block modifying or stripping valid `.rdp` signatures without valid re-signing (April 2026 KB5083769 / KB5082200 compliance) |
+| `DisplayKeysOnly` | `REG_DWORD` | Lock editor & sync strictly to display/monitor placement keys (forbids editing hosts, gateways, or redirection) |
+| `EnforcedRdpKeys` | `REG_MULTI_SZ` | Mandatory native `key:type:value` baselines enforced during lint/save (e.g., `enablecredsspsupport:i:1`) |
+| `DefaultTemplatePath` | `REG_SZ` | Read-only local or UNC `.rdp` template (e.g., NETLOGON/DFS) seeded by `rdpcraft new` |
+| `WatchedDirectories` | `REG_MULTI_SZ` | Managed folders auto-synced by `rdpcraft sync` and `rdpcraft tray` on display topology changes |
+| `TrayAutoStart` | `REG_DWORD` | Control automatic startup policy for the pure-Win32 tray watcher |
+| `DisableLiveWindowMove` | `REG_DWORD` | Disable automatic `SetWindowPlacement` snap-back of drifted single-monitor `mstsc.exe` windows |
+| `DisableAiPromptCopy` | `REG_DWORD` | Hide the local clipboard *Copy AI Prompt* button in the UI and disable `rdpcraft inspect --ai-prompt` |
+| `AuditEventLogEnabled` | `REG_DWORD` | Write scrubbed zero-secret operational events (source `RdpCraft`) to the Windows Application Event Log (WEF/EDR/SIEM ready) |
+| `LogLevel` | `REG_SZ` | Minimum audit verbosity (`debug`, `info`, `warn`, `error`) |
+
+Verify effective policy and endpoint readiness anytime (ideal for Intune Proactive Remediations):
+
+```powershell
 rdpcraft policy --json
 rdpcraft doctor --json
 ```
+
+---
+
+## CLI Reference
+
+Every read/lint/sync/diagnostic command supports `--json` and deterministic exit codes:
+- `0` — Clean / succeeded
+- `1` — Warning / lint findings / drift detected
+- `2` — Error / invalid arguments / policy violation
+
+| Command | Description |
+|---|---|
+| `rdpcraft displays [--json]` | Enumerate live physical displays (`QueryDisplayConfig` + `EnumDisplayMonitors`), EDID/device paths, DPI, contiguity, and exact `mstsc /l` IDs |
+| `rdpcraft inspect <file.rdp> [--json] [--scrub] [--ai-prompt]` | Inspect parsed keys, RemoteApp mode, effective monitor binding, and signature/`signscope` status; `--scrub` prints a redacted share-safe report; `--ai-prompt` wraps it in a prompt-injection-hardened BYO-Agent prompt |
+| `rdpcraft lint <file.rdp> [--json] [--offline]` | Lint an `.rdp` file for non-contiguous monitors, `selectedmonitors` without `use multimon:i:1`, mixed DPI, off-screen `winposstr`, broad `drivestoredirect`, RemoteApp issues, and GPO `EnforcedRdpKeys` violations |
+| `rdpcraft launch <file.rdp> [--dry-run] [--json]` | Resolve pinned physical monitors to live `mstsc /l` IDs and launch `mstsc.exe` |
+| `rdpcraft edit <file.rdp>` | Open the `.rdp` file in the on-demand offline WebView2 visual editor |
+| `rdpcraft new [path]` | Open the editor seeded with a new `.rdp` file (from corporate `DefaultTemplatePath` or `Default.rdp`) |
+| `rdpcraft sign <file.rdp> [--thumbprint <hex>] [--dry-run]` | Sign or re-sign an `.rdp` file via Windows `rdpsign.exe /v /sha256 <thumbprint>` |
+| `rdpcraft sync [--dir <path>]... [--include-bound] [--dry-run] [--json]` | Headless batch sync of watched and pinned `.rdp` files against live displays (respecting signed-file & GPO rules) |
+| `rdpcraft tray [--debounce-ms <ms>]` | Run the pure-Win32 system-tray watcher (`WM_DISPLAYCHANGE` + wake debounce, default `2000 ms`, zero idle WebView2) |
+| `rdpcraft sessions [--json]` | Inspect active full-desktop `mstsc.exe` (`TscShellContainerClass`) windows and check whether any drifted off their pinned monitors |
+| `rdpcraft reanchor [--multi-monitor] [--dry-run] [--json]` | Snap drifted single-monitor RDP windows back (or pass `--multi-monitor` to seamlessly reconnect drifted multi-monitor sessions) |
+| `rdpcraft shell-menu status [--json]` | Inspect Win11 top-level MSIX/Sparse and classic `HKCU`/`HKLM` context menu status |
+| `rdpcraft shell-menu install [--mode sparse\|classic] [--dev-mode\|--self-sign\|--cert-thumbprint <hex>] [--scope user\|machine] [--dry-run] [--json]` | Register the Win11 top-level or classic `.rdp` context menu |
+| `rdpcraft shell-menu uninstall [--mode all\|sparse\|classic] [--scope user\|machine] [--dry-run] [--json]` | Remove selected `.rdp` context menu registrations |
+| `rdpcraft policy [--json]` | Show effective Computer (`HKLM`), User (`HKCU`), and local policy values with source provenance and lock status |
+| `rdpcraft doctor [--json]` | Run read-only endpoint readiness probes (`mstsc.exe`, `rdpsign.exe`, WebView2 runtime, displays, GPO validity, signing cert store, shell menu) |
+
+### Visual Editor Keyboard Shortcuts
+
+- `Ctrl+K` or `/` — Fuzzy search across all standard, hidden, and RemoteApp `.rdp` keys
+- `Ctrl+S` — Save `.rdp` file (with signature-invalidation guardrail)
+- `Ctrl+Enter` — Save & launch immediately on pinned monitors
+- `Ctrl+D` — Toggle live raw `.rdp` diff preview drawer (highlights `signscope`-covered keys)
+- `I` — Flash translucent **Identify Monitors** overlays on all physical displays
+- `Esc` — Close open drawers or modals
+
+---
+
+## BYO-Agent Setup & GPO Rollout Prompt (Optional, 100% Local Clipboard)
+
+RdpCraft embeds zero cloud AI SDKs, zero API keys, and makes zero outbound network calls. If you use a local or external coding assistant to plan a personal or Enterprise GPO/BYOC rollout, expand and copy the prompt below:
+
+<details>
+  <summary>Copy setup &amp; Enterprise GPO rollout prompt for your own AI assistant (BYO-Agent)</summary>
+
+```text
+You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.0), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
+
+Security & safety rules:
+- Never ask for real passwords, internal hostnames, private LAN IPs, usernames, or private signing keys; use RFC 5737 placeholders (`192.0.2.x`, `host-1.example.invalid`) and cert-store thumbprint placeholders (`<SHA256_THUMBPRINT>`).
+- Never recommend disabling Windows April 2026 RDP signature warnings via registry hacks (`RedirectionWarningDialogVersion`); use native `rdpsign.exe` signing (`RdpSignCertThumbprint` / `AllowedSigningThumbprints`) instead.
+- Do not execute mutating commands (MSI install, registry/GPO writes, `shell-menu install`, or editing `.rdp` files) without showing the exact `--dry-run` / preview plan and waiting for my explicit confirmation.
+
+Exact RdpCraft deployment modes & CLI surface:
+- Modes: (1) Full MSIX (`RdpCraft-<ver>-x64.msix`, `Add-AppxPackage` / `Add-AppxProvisionedPackage`), (2) Enterprise WiX MSI (`msiexec /i RdpCraft-<ver>-x64.msi /qn`) + BYOC Sparse MSIX (`rdpcraft shell-menu install --mode sparse --cert-thumbprint <hex>` | `--self-sign` | `--dev-mode` or `packaging/msix/Build-Msix.ps1`), (3) Portable ZIP (`rdpcraft shell-menu install --mode classic --scope user`).
+- Core CLI commands: `rdpcraft displays --json`, `rdpcraft inspect <file.rdp> --scrub`, `rdpcraft lint <file.rdp> --json`, `rdpcraft launch <file.rdp> --dry-run --json`, `rdpcraft sync --dry-run --json`, `rdpcraft policy --json`, `rdpcraft doctor --json`, `rdpcraft shell-menu status --json`.
+- Exact GPO registry path (`HKLM\Software\Policies\RdpCraft` > `HKCU\Software\Policies\RdpCraft`) and ADMX/ADML value names:
+  `RdpSignCertThumbprint` (REG_SZ), `AllowedSigningThumbprints` (REG_MULTI_SZ), `RequireSignedRdp` (REG_DWORD), `DisplayKeysOnly` (REG_DWORD), `EnforcedRdpKeys` (REG_MULTI_SZ), `DefaultTemplatePath` (REG_SZ), `WatchedDirectories` (REG_MULTI_SZ), `TrayAutoStart` (REG_DWORD), `DisableLiveWindowMove` (REG_DWORD), `DisableAiPromptCopy` (REG_DWORD), `AuditEventLogEnabled` (REG_DWORD), `LogLevel` (REG_SZ: `debug`|`info`|`warn`|`error`).
+- Core `.rdp` keys: `use multimon`, `selectedmonitors`, `winposstr`, `screen mode id`, `desktopwidth`, `desktopheight`, `smart sizing`, `dynamic resolution`, `desktopscalefactor`, `drivestoredirect`, `redirectclipboard`, `keyboardhook`, `enablecredsspsupport`, `remoteapplicationmode`, `remoteapplicationprogram`, `signscope`.
+
+My environment (fill in briefly before sending):
+- Target scope: [personal workstation / AD domain GPO / Microsoft Intune / air-gapped]
+- Windows versions: [Windows 11 24H2 / Windows 10 22H2]
+- Internal PKI / Code Signing cert available? [yes / no / self-sign]
+- Needs `.rdp` signing enforcement (`RequireSignedRdp`) or watched-folder tray sync? [yes / no]
+
+Tasks:
+1. Recommend the right distribution mode (Full MSIX, WiX MSI + BYOC Sparse MSIX, or Portable ZIP) and explain any trade-offs.
+2. Propose exact GPO settings using only the valid ADMX value names above (including `EnforcedRdpKeys` baselines if requested).
+3. Provide a safe dry-run & verification checklist using `rdpcraft doctor --json`, `rdpcraft policy --json`, and `rdpcraft lint --json`.
+```
+
+</details>
+
+---
+
+## Building from Source (Windows)
+
+Prerequisites: Rust (`>= 1.92`, MSVC toolchain), Windows 10/11 SDK (`makeappx.exe` / `signtool.exe` for MSIX), and WiX Toolset CLI (`dotnet tool install --global wix --version 7.0.0` for MSI).
+
+```powershell
+# Run tests, Clippy, and strict rustdoc checks
+cargo test --workspace --locked
+cargo clippy --workspace --all-targets -- -D warnings
+$env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps --locked
+
+# Build release binaries
+cargo build --workspace --release --locked
+
+# Validate GPO ADMX/ADML templates
+.\packaging\gpo\Test-GpoTemplates.ps1
+
+# Build WiX MSI and validate Windows Installer ICEs
+.\packaging\wix\Build-Msi.ps1
+wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.0-x64.msi
+
+# Build Full and Sparse MSIX packages
+.\packaging\msix\Build-Msix.ps1 -Mode Full
+.\packaging\msix\Build-Msix.ps1 -Mode Sparse
+```
+
+See [docs/v1-spec.md](docs/v1-spec.md) for the complete architecture, specification, and v2 roadmap.
+
+---
+
+## Security & Supply-Chain Stewardship
+
+- Zero credential storage, zero telemetry, zero third-party CDNs, zero cloud AI SDKs.
+- For vulnerability reporting and my long-term stewardship commitments (no silent handoffs, signed commits/tags, CI-only attested releases), see [SECURITY.md — Ownership & Supply-Chain Stewardship](SECURITY.md#ownership--supply-chain-stewardship).
 
 ## License
 

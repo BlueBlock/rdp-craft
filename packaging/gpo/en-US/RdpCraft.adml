@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                           revision="1.0"
+                           schemaVersion="1.0"
+                           xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>RdpCraft Group Policy Administrative Template</displayName>
+  <description>Configures RdpCraft .rdp signing, display pinning, editor restrictions, watched folders, tray behavior, and audit logging. Computer policies (HKLM\Software\Policies\RdpCraft) override User policies (HKCU\Software\Policies\RdpCraft), which override local user settings.</description>
+
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_Windows10_11">Windows 10 (2004+) or Windows 11</string>
+
+      <string id="Cat_RdpCraft">RdpCraft</string>
+      <string id="Cat_RdpCraft_Explain">Controls behavior, .rdp signing compliance, editor guardrails, watched directories, and operational auditing for RdpCraft.
+
+Policy precedence: Computer Configuration (HKLM\Software\Policies\RdpCraft) overrides User Configuration (HKCU\Software\Policies\RdpCraft), which overrides %APPDATA%\RdpCraft\config.toml and built-in defaults. Inspect effective policies at any time with "rdpcraft policy --json".</string>
+
+      <string id="RdpSignCertThumbprint_Name">RDP signing certificate thumbprint</string>
+      <string id="RdpSignCertThumbprint_Explain">Specifies the SHA-256 (recommended, 64 hex characters) or SHA-1 (40 hex characters) thumbprint of the Code Signing certificate passed to Windows rdpsign.exe when RdpCraft signs or re-signs .rdp files.
+
+If you enable this policy setting, RdpCraft uses this certificate thumbprint for "rdpcraft sign", editor save-and-sign actions, and the conditional Windows 11 File Explorer "Sign / Re-sign .rdp File" submenu item. Spaces and colons are stripped automatically.
+
+If you disable or do not configure this policy setting, RdpCraft falls back to User Configuration or %APPDATA%\RdpCraft\config.toml, and never strips existing valid signatures without explicit user action.</string>
+
+      <string id="AllowedSigningThumbprints_Name">Allowed signing certificate thumbprints (rotation list)</string>
+      <string id="AllowedSigningThumbprints_Explain">Specifies one or more SHA-256 or SHA-1 certificate thumbprints (one per line) trusted during corporate signing certificate rotation.
+
+If you enable this policy setting, RdpCraft recognizes .rdp files signed with any listed thumbprint during validation and rotation transitions.
+
+If you disable or do not configure this policy setting, no rotation allowlist is enforced via Group Policy.</string>
+
+      <string id="RequireSignedRdp_Name">Require signed .rdp files (prevent signature stripping)</string>
+      <string id="RequireSignedRdp_Explain">Prevents RdpCraft from modifying or saving a signed .rdp file without validly re-signing it via rdpsign.exe (supporting April 2026 Windows RDP signature protections such as KB5083769 / KB5082200).
+
+If you enable this policy setting, RdpCraft blocks saving or headless syncing changes that would invalidate an .rdp signature unless a valid RdpSignCertThumbprint is configured and rdpsign.exe succeeds.
+
+If you disable this policy setting, signed files are still protected from silent corruption in headless sync, while interactive saves may explicitly warn and proceed if chosen by the user.
+
+If you do not configure this policy setting, RdpCraft falls back to User Configuration or local defaults (disabled).</string>
+
+      <string id="DisplayKeysOnly_Name">Restrict editing and sync to display and monitor keys only</string>
+      <string id="DisplayKeysOnly_Explain">Locks the RdpCraft editor and sync engine so users may only modify display and monitor-placement keys (such as use multimon, selectedmonitors, winposstr, screen mode id, desktopwidth, desktopheight, smart sizing, dynamic resolution, and desktopscalefactor).
+
+If you enable this policy setting, hostnames, gateway settings, drive/device redirection, authentication, and RemoteApp keys are read-only in the editor and rejected on save.
+
+If you disable or do not configure this policy setting, users may edit standard, hidden, and client-side RemoteApp .rdp keys subject to EnforcedRdpKeys.</string>
+
+      <string id="EnforcedRdpKeys_Name">Enforced .rdp key baselines</string>
+      <string id="EnforcedRdpKeys_Explain">Specifies mandatory .rdp key lines (one per line in native Microsoft "key:type:value" format) that RdpCraft enforces during linting, editor save, and launch.
+
+Examples:
+  enablecredsspsupport:i:1
+  authentication level:i:2
+  drivestoredirect:s:
+
+If you enable this policy setting, any .rdp file missing or violating an enforced key is flagged by "rdpcraft lint" and normalized on save.
+
+If you disable or do not configure this policy setting, no mandatory .rdp key overrides are applied by Group Policy.</string>
+
+      <string id="DefaultTemplatePath_Name">Default corporate .rdp template path</string>
+      <string id="DefaultTemplatePath_Explain">Specifies a read-only local or UNC path (for example on NETLOGON or DFS) to a baseline .rdp file used when creating a new connection via "rdpcraft new" or the editor's New action.
+
+If you enable this policy setting, new .rdp files are seeded from the specified template instead of %USERPROFILE%\Documents\Default.rdp.
+
+If you disable or do not configure this policy setting, RdpCraft seeds new files from %USERPROFILE%\Documents\Default.rdp when available or built-in defaults.</string>
+
+      <string id="WatchedDirectories_Name">Watched directories for automatic display sync</string>
+      <string id="WatchedDirectories_Explain">Specifies one or more directory paths (one per line) scanned by "rdpcraft sync" and the pure-Win32 tray watcher ("rdpcraft tray") when display topology settles after wake, sleep, or dock changes.
+
+If you enable this policy setting, pinned .rdp files inside the listed directories have their selectedmonitors and winposstr keys updated automatically (honoring RequireSignedRdp and signing rules).
+
+If you disable or do not configure this policy setting, RdpCraft uses directories configured in User Configuration or %APPDATA%\RdpCraft\config.toml.</string>
+
+      <string id="TrayAutoStart_Name">Start RdpCraft tray watcher automatically</string>
+      <string id="TrayAutoStart_Explain">Controls whether the lightweight pure-Win32 RdpCraft system-tray watcher ("rdpcraft tray", zero idle WebView2) is configured to start automatically with the user session.
+
+If you enable this policy setting, TrayAutoStart is locked to enabled in effective policy.
+
+If you disable this policy setting, automatic tray startup is locked to disabled.
+
+If you do not configure this policy setting, users control tray startup via local configuration (default: disabled).</string>
+
+      <string id="DisableLiveWindowMove_Name">Disable live mstsc.exe window snap-back</string>
+      <string id="DisableLiveWindowMove_Explain">Disables automatic SetWindowPlacement / SetWindowPos repositioning of drifted single-monitor mstsc.exe (TscShellContainerClass) windows by the tray watcher and "rdpcraft reanchor".
+
+If you enable this policy setting, RdpCraft will not move existing mstsc.exe windows automatically; watched-folder .rdp file syncing remains unaffected.
+
+If you disable or do not configure this policy setting, single-monitor snap-back is permitted (seamless RemoteApp RAIL_WINDOW windows are always left untouched).</string>
+
+      <string id="DisableAiPromptCopy_Name">Disable local "Copy AI Prompt" button and CLI flag</string>
+      <string id="DisableAiPromptCopy_Explain">Hides the local clipboard "Copy AI Prompt" button in the RdpCraft Lint &amp; Signature drawer and disables "rdpcraft inspect --ai-prompt".
+
+Note: RdpCraft contains zero cloud AI SDKs, zero API keys, and makes zero outbound network requests; this button only copies a scrubbed diagnostic prompt to the local clipboard. Enable this setting in air-gapped or strictly regulated environments that prohibit pasting scrubbed diagnostics into external tools.
+
+If you disable or do not configure this policy setting, the scrubbed clipboard prompt helper remains available.</string>
+
+      <string id="AuditEventLogEnabled_Name">Enable Windows Application Event Log audit events</string>
+      <string id="AuditEventLogEnabled_Explain">Enables writing scrubbed, zero-secret operational audit events (source: "RdpCraft") to the Windows Application Event Log for native collection by Windows Event Forwarding (WEF), EDR, or SIEM tools.
+
+All recorded messages pass through RdpCraft's privacy redactor so private IPs, usernames, cert thumbprints, and local user paths are never written to logs.
+
+If you disable or do not configure this policy setting, operational logs are written only to the local rotating JSONL file under %LOCALAPPDATA%\RdpCraft\logs\.</string>
+
+      <string id="LogLevel_Name">Operational log verbosity</string>
+      <string id="LogLevel_Explain">Controls the minimum severity recorded to %LOCALAPPDATA%\RdpCraft\logs\rdpcraft.jsonl and (when AuditEventLogEnabled is enabled) the Windows Application Event Log.
+
+Supported levels: debug, info (default), warn, error.
+
+If you disable or do not configure this policy setting, RdpCraft defaults to "info".</string>
+
+      <string id="LogLevel_Debug">Debug (verbose diagnostics)</string>
+      <string id="LogLevel_Info">Info (default operational events)</string>
+      <string id="LogLevel_Warn">Warn (warnings and errors only)</string>
+      <string id="LogLevel_Error">Error (errors only)</string>
+    </stringTable>
+
+    <presentationTable>
+      <presentation id="RdpSignCertThumbprint_Pres">
+        <textBox refId="RdpSignCertThumbprint_Text">
+          <label>Signing certificate thumbprint (SHA-256 or SHA-1 hex):</label>
+        </textBox>
+      </presentation>
+
+      <presentation id="AllowedSigningThumbprints_Pres">
+        <text>Allowed signing certificate thumbprints (one SHA-256 or SHA-1 hex thumbprint per line):</text>
+        <multiTextBox refId="AllowedSigningThumbprints_MultiText" />
+      </presentation>
+
+      <presentation id="EnforcedRdpKeys_Pres">
+        <text>Enforced .rdp key lines (one native "key:type:value" entry per line):</text>
+        <multiTextBox refId="EnforcedRdpKeys_MultiText" />
+      </presentation>
+
+      <presentation id="DefaultTemplatePath_Pres">
+        <textBox refId="DefaultTemplatePath_Text">
+          <label>Path to read-only corporate .rdp template (local or UNC):</label>
+        </textBox>
+      </presentation>
+
+      <presentation id="WatchedDirectories_Pres">
+        <text>Watched directory paths (one local or synced folder path per line):</text>
+        <multiTextBox refId="WatchedDirectories_MultiText" />
+      </presentation>
+
+      <presentation id="LogLevel_Pres">
+        <dropdownList refId="LogLevel_Enum" noSort="true" defaultItem="1">Minimum log level:</dropdownList>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>
