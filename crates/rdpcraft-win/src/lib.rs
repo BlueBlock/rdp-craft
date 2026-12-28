@@ -1,0 +1,10 @@
+//! Windows Win32 integration layer for `RdpCraft`.
+//!
+//! Provides per-monitor DPI-aware display enumeration (`QueryDisplayConfig` + `EnumDisplayMonitors`),
+//! `HKLM` / `HKCU` Group Policy registry reading, Windows Certificate Store verification,
+//! and endpoint health checks (`rdpcraft doctor`).
+
+pub mod displays;
+pub mod doctor;
+pub mod gpo;
+pub mod paths;

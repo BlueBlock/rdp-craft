@@ -1,0 +1,16 @@
+[package]
+name = "rdpcraft-shim"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Console-subsystem shim (installed as rdpcraft.com) paired with GUI-subsystem rdpcraft.exe"
+
+[[bin]]
+name = "rdpcraft-shim"
+path = "src/main.rs"
+
+[lints]
+workspace = true

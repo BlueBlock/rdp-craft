@@ -1,0 +1,16 @@
+[package]
+name = "rdpcraft-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure-Rust .rdp parser, schema catalog, linter, privacy redactor, monitor matcher, and GPO policy precedence engine"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }
+
+[lints]
+workspace = true
