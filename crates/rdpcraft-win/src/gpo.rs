@@ -47,6 +47,22 @@ pub fn load_bindings_store() -> Result<BindingsStore, String> {
     toml::from_str(&text).map_err(|e| format!("invalid TOML in {}: {e}", path.display()))
 }
 
+/// Atomically persist `%APPDATA%\RdpCraft\bindings.toml`.
+pub fn save_bindings_store(store: &BindingsStore) -> Result<(), String> {
+    let path = user_bindings_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    let body = toml::to_string_pretty(store)
+        .map_err(|e| format!("failed to serialize bindings store: {e}"))?;
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, body).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("failed to replace {}: {e}", path.display()))?;
+    Ok(())
+}
+
 /// Load an optional adjacent `<file>.rdp.toml` sidecar if present.
 pub fn load_sidecar_binding(rdp_path: &Path) -> Result<Option<SidecarBinding>, String> {
     let path = sidecar_path_for(rdp_path);
@@ -58,6 +74,15 @@ pub fn load_sidecar_binding(rdp_path: &Path) -> Result<Option<SidecarBinding>, S
     let parsed: SidecarBinding = toml::from_str(&text)
         .map_err(|e| format!("invalid TOML in sidecar {}: {e}", path.display()))?;
     Ok(Some(parsed))
+}
+
+/// Export an opt-in portable `<file>.rdp.toml` sidecar beside an `.rdp` file.
+pub fn save_sidecar_binding(rdp_path: &Path, sidecar: &SidecarBinding) -> Result<std::path::PathBuf, String> {
+    let path = sidecar_path_for(rdp_path);
+    let body = toml::to_string_pretty(sidecar)
+        .map_err(|e| format!("failed to serialize sidecar: {e}"))?;
+    fs::write(&path, body).map_err(|e| format!("failed to write {}: {e}", path.display()))?;
+    Ok(path)
 }
 
 fn load_user_config() -> (PolicyLayer, Option<String>) {

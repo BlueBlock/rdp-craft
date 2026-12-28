@@ -2,7 +2,7 @@
 
 **Windows `.rdp` file editor, drift-proof monitor anchor, Win11 top-level context menu, and zero-backend Enterprise GPO launcher** — built in Rust.
 
-> **Status:** Active v1 development (Slices 1–2 complete: Core, Win32 Display Engine, CLI, and Win11 Top-Level Context Menu). See [docs/v1-spec.md](docs/v1-spec.md).
+> **Status:** Active v1 development (Slices 1–3 complete: Core, Win32 Display Engine, CLI, Win11 Top-Level Context Menu, and Offline WebView2 Visual Editor). See [docs/v1-spec.md](docs/v1-spec.md).
 
 ## Highlights
 

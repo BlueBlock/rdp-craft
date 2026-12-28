@@ -6,6 +6,9 @@
 
 pub mod displays;
 pub mod doctor;
+pub mod drives;
 pub mod gpo;
+pub mod identify;
+pub mod launcher;
 pub mod paths;
 pub mod shell_menu;

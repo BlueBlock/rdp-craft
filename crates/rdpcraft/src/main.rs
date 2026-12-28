@@ -7,6 +7,8 @@
 //! terminal/PowerShell invocations get native stdout/stderr piping while Explorer/tray launches
 //! never flash a console window.
 
+mod editor;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,6 +24,7 @@ use rdpcraft_core::redact::{build_ai_prompt, build_scrubbed_report};
 use rdpcraft_win::displays::enumerate_displays;
 use rdpcraft_win::doctor::run_doctor;
 use rdpcraft_win::gpo::{load_bindings_store, load_effective_policy, load_sidecar_binding};
+use rdpcraft_win::launcher::launch_rdp_file;
 use rdpcraft_win::paths::system32_exe;
 use rdpcraft_win::shell_menu::{
     MenuScope, SparseInstallOptions, default_sparse_stage_dir, install_classic_menu,
@@ -37,7 +40,7 @@ use serde::Serialize;
 )]
 struct Cli {
     #[command(subcommand)]
-    command: Commands,
+    command: Option<Commands>,
 }
 
 #[derive(Debug, Subcommand)]
@@ -84,10 +87,15 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Open an `.rdp` file in the `RdpCraft` editor (`WebView2` UI arrives in Slice 3).
+    /// Open an `.rdp` file in the on-demand `WebView2` `RdpCraft` editor.
     Edit {
         /// Path to the .rdp file.
         file: PathBuf,
+    },
+    /// Open the `RdpCraft` editor seeded with a new `.rdp` file (from corporate template or `Default.rdp`).
+    New {
+        /// Optional target file path.
+        file: Option<PathBuf>,
     },
     /// Sign or re-sign an `.rdp` file via Windows `rdpsign.exe`.
     Sign {
@@ -217,32 +225,34 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let code = match cli.command {
-        Commands::Displays { json } => cmd_displays(json),
-        Commands::Inspect {
+        None => editor::run_editor(None),
+        Some(Commands::Displays { json }) => cmd_displays(json),
+        Some(Commands::Inspect {
             file,
             json,
             scrub,
             ai_prompt,
-        } => cmd_inspect(&file, json, scrub, ai_prompt),
-        Commands::Lint {
+        }) => cmd_inspect(&file, json, scrub, ai_prompt),
+        Some(Commands::Lint {
             file,
             json,
             offline,
-        } => cmd_lint(&file, json, offline),
-        Commands::Launch {
+        }) => cmd_lint(&file, json, offline),
+        Some(Commands::Launch {
             file,
             dry_run,
             json,
-        } => cmd_launch(&file, dry_run, json),
-        Commands::Edit { file } => cmd_edit(&file),
-        Commands::Sign {
+        }) => cmd_launch(&file, dry_run, json),
+        Some(Commands::Edit { file }) => editor::run_editor(Some(file)),
+        Some(Commands::New { file }) => editor::run_editor(file),
+        Some(Commands::Sign {
             file,
             thumbprint,
             dry_run,
-        } => cmd_sign(&file, thumbprint.as_deref(), dry_run),
-        Commands::ShellMenu { action } => cmd_shell_menu(action),
-        Commands::Policy { json } => cmd_policy(json),
-        Commands::Doctor { json } => cmd_doctor(json),
+        }) => cmd_sign(&file, thumbprint.as_deref(), dry_run),
+        Some(Commands::ShellMenu { action }) => cmd_shell_menu(action),
+        Some(Commands::Policy { json }) => cmd_policy(json),
+        Some(Commands::Doctor { json }) => cmd_doctor(json),
     };
 
     ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(2))
@@ -500,10 +510,20 @@ fn cmd_launch(path: &Path, dry_run: bool, json: bool) -> i32 {
     };
 
     if !dry_run {
-        eprintln!(
-            "Live launch execution arrives in Slice 3; pass `--dry-run` in Slice 1 to inspect the resolved monitor plan."
-        );
-        return 2;
+        return match launch_rdp_file(path) {
+            Ok(res) => {
+                if json {
+                    print_json(&res);
+                } else {
+                    println!("{}", res.message);
+                }
+                0
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                2
+            }
+        };
     }
 
     let live = match enumerate_displays() {
@@ -555,14 +575,6 @@ fn cmd_launch(path: &Path, dry_run: bool, json: bool) -> i32 {
         }
     }
 
-    0
-}
-
-fn cmd_edit(path: &Path) -> i32 {
-    eprintln!(
-        "WebView2 editor UI arrives in Slice 3. Target file received: {}",
-        path.display()
-    );
     0
 }
 

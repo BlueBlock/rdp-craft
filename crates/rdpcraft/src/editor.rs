@@ -1,0 +1,597 @@
+//! On-demand native Windows `WebView2` (`wry` + `tao`) editor window and JSON-RPC IPC bridge.
+//!
+//! All HTML, CSS, SVG, and JS assets are compiled directly into `rdpcraft.exe` via `include_str!`
+//! (100% offline, zero third-party CDNs, zero Node runtime shipped).
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rdpcraft_core::display::{DisplayInfo, FallbackRule, MonitorBinding, WindowMode};
+use rdpcraft_core::lint::{LintReport, lint_document};
+use rdpcraft_core::policy::{BindingsStore, EffectivePolicy, SidecarBinding};
+use rdpcraft_core::rdp::{RdpDiffItem, RdpDocument, RdpEncoding, RdpValueType, SignatureInfo};
+use rdpcraft_core::redact::build_scrubbed_report;
+use rdpcraft_core::schema::RDP_KEY_CATALOG;
+use rdpcraft_win::displays::enumerate_displays;
+use rdpcraft_win::drives::{LocalDriveInfo, list_local_drives};
+use rdpcraft_win::gpo::{
+    load_bindings_store, load_effective_policy, load_sidecar_binding, save_bindings_store,
+    save_sidecar_binding,
+};
+use rdpcraft_win::identify::flash_identify_overlays;
+use rdpcraft_win::launcher::{
+    apply_win11_window_chrome, launch_rdp_file, pick_open_rdp_dialog, pick_save_rdp_dialog,
+    run_rdpsign, save_rdp_document,
+};
+use rdpcraft_win::paths::default_mstsc_rdp_path;
+use serde::{Deserialize, Serialize};
+use tao::dpi::LogicalSize;
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::window::WindowBuilder;
+use wry::WebViewBuilder;
+
+const INDEX_HTML_RAW: &str = include_str!("../ui/index.html");
+const STYLES_CSS: &str = include_str!("../ui/styles.css");
+const APP_JS: &str = include_str!("../ui/app.js");
+
+#[derive(Debug)]
+enum UserEvent {
+    IpcMessage(String),
+}
+
+#[derive(Debug, Deserialize)]
+struct IpcRequest {
+    id: u64,
+    action: String,
+    #[serde(default)]
+    payload: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct UiEntry {
+    key: String,
+    value_type: String,
+    value: String,
+}
+
+#[derive(Debug, Serialize)]
+struct UiSignature {
+    is_signed: bool,
+    has_signature: bool,
+    has_signscope: bool,
+    signscope_keys: Vec<String>,
+}
+
+impl From<SignatureInfo> for UiSignature {
+    fn from(s: SignatureInfo) -> Self {
+        Self {
+            is_signed: s.is_signed(),
+            has_signature: s.has_signature,
+            has_signscope: s.has_signscope,
+            signscope_keys: s.signscope_keys,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct UiCatalogItem {
+    key: &'static str,
+    value_type: char,
+    category: rdpcraft_core::schema::RdpKeyCategory,
+    label: &'static str,
+    description: &'static str,
+    display_only_allowed: bool,
+    ignored_in_remoteapp: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct EditorStateDto {
+    app_version: &'static str,
+    file_name: String,
+    file_path: Option<String>,
+    encoding: RdpEncoding,
+    entries: Vec<UiEntry>,
+    catalog: Vec<UiCatalogItem>,
+    displays: Vec<DisplayInfo>,
+    drives: Vec<LocalDriveInfo>,
+    signature: UiSignature,
+    lint: LintReport,
+    diffs: Vec<RdpDiffItem>,
+    scrubbed_report: String,
+    any_gpo_enforced: bool,
+    policy: EffectivePolicy,
+    binding: Option<MonitorBinding>,
+}
+
+struct EditorSession {
+    file_path: Option<PathBuf>,
+    original_doc: Option<RdpDocument>,
+    current_doc: RdpDocument,
+    displays: Vec<DisplayInfo>,
+    drives: Vec<LocalDriveInfo>,
+    policy: EffectivePolicy,
+}
+
+impl EditorSession {
+    fn open(initial_path: Option<PathBuf>) -> Result<Self, String> {
+        let policy = load_effective_policy().effective;
+        let displays = enumerate_displays().unwrap_or_default();
+        let drives = list_local_drives();
+
+        let (file_path, original_doc, current_doc) = if let Some(path) = initial_path {
+            let bytes =
+                fs::read(&path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+            let doc = RdpDocument::parse_bytes(&bytes)
+                .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
+            (Some(path), Some(doc.clone()), doc)
+        } else {
+            let seeded = seed_new_document(&policy);
+            (None, None, seeded)
+        };
+
+        Ok(Self {
+            file_path,
+            original_doc,
+            current_doc,
+            displays,
+            drives,
+            policy,
+        })
+    }
+
+    fn build_dto(&self) -> EditorStateDto {
+        let lint = lint_document(&self.current_doc, Some(&self.displays), &self.policy);
+        let diffs = self
+            .original_doc
+            .as_ref()
+            .map_or_else(Vec::new, |orig| orig.diff(&self.current_doc));
+        let scrubbed_report =
+            build_scrubbed_report(&self.current_doc, &lint, Some(&self.displays));
+
+        let binding = self.file_path.as_ref().and_then(|p| {
+            let canonical = fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            let store = load_bindings_store().ok().unwrap_or_default();
+            let sidecar = load_sidecar_binding(&canonical).ok().flatten();
+            store
+                .lookup(&canonical, self.current_doc.get_str("full address"), sidecar.as_ref())
+                .map(|r| r.binding)
+        });
+
+        let file_name = self.file_path.as_ref().map_or_else(
+            || "untitled.rdp".to_owned(),
+            |p| {
+                p.file_name()
+                    .map_or_else(|| "untitled.rdp".to_owned(), |n| n.to_string_lossy().into_owned())
+            },
+        );
+
+        let entries = self
+            .current_doc
+            .entries()
+            .map(|e| UiEntry {
+                key: e.key.clone(),
+                value_type: e.value_type.tag().to_string(),
+                value: e.value.clone(),
+            })
+            .collect();
+
+        let catalog = RDP_KEY_CATALOG
+            .iter()
+            .map(|c| UiCatalogItem {
+                key: c.key,
+                value_type: c.value_type.tag(),
+                category: c.category,
+                label: c.label,
+                description: c.description,
+                display_only_allowed: c.display_only_allowed,
+                ignored_in_remoteapp: c.ignored_in_remoteapp,
+            })
+            .collect();
+
+        EditorStateDto {
+            app_version: env!("CARGO_PKG_VERSION"),
+            file_name,
+            file_path: self.file_path.as_ref().map(|p| p.display().to_string()),
+            encoding: self.current_doc.encoding,
+            entries,
+            catalog,
+            displays: self.displays.clone(),
+            drives: self.drives.clone(),
+            signature: self.current_doc.signature_info().into(),
+            lint,
+            diffs,
+            scrubbed_report,
+            any_gpo_enforced: self.policy.any_gpo_enforced(),
+            policy: self.policy.clone(),
+            binding,
+        }
+    }
+
+    fn apply_ui_entries(&mut self, entries: &[UiEntry]) {
+        // Start from a clone of original (or current) to preserve raw/blank lines & encoding, then reconcile keys.
+        let mut next = self
+            .original_doc
+            .clone()
+            .unwrap_or_else(|| self.current_doc.clone());
+
+        let incoming_keys: Vec<String> = entries
+            .iter()
+            .map(|e| e.key.to_ascii_lowercase())
+            .collect();
+
+        let existing_keys: Vec<String> = next.entries().map(|e| e.key.clone()).collect();
+        for key in existing_keys {
+            if !incoming_keys.contains(&key.to_ascii_lowercase()) {
+                next.remove(&key);
+            }
+        }
+
+        for item in entries {
+            if let Some(vt) = RdpValueType::from_tag(&item.value_type) {
+                next.set(item.key.clone(), vt, item.value.clone());
+            }
+        }
+
+        self.current_doc = next;
+    }
+
+    fn build_binding_from_payload(&self, payload: &serde_json::Value) -> MonitorBinding {
+        let ids: Vec<u32> = payload
+            .get("selected_mstsc_ids")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_u64().and_then(|n| u32::try_from(n).ok()))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let targets = ids
+            .iter()
+            .filter_map(|id| self.displays.iter().find(|d| d.mstsc_id == *id))
+            .map(DisplayInfo::to_target)
+            .collect();
+
+        let window_mode = match payload.get("window_mode").and_then(|v| v.as_str()) {
+            Some("windowed") => WindowMode::Windowed,
+            Some("windowed_maximized") => WindowMode::WindowedMaximized,
+            _ => WindowMode::Fullscreen,
+        };
+
+        let fallback = match payload.get("fallback").and_then(|v| v.as_str()) {
+            Some("leftmost_2") => FallbackRule::Leftmost { count: 2 },
+            Some("rightmost_2") => FallbackRule::Rightmost { count: 2 },
+            Some("all_external") => FallbackRule::AllExternal,
+            Some("all_monitors") => FallbackRule::AllMonitors,
+            _ => FallbackRule::PrimaryOnly,
+        };
+
+        MonitorBinding {
+            targets,
+            fallback,
+            window_mode,
+            host_hint: self.current_doc.get_str("full address").map(ToOwned::to_owned),
+        }
+    }
+
+    fn persist_binding(target_path: &Path, binding: MonitorBinding) -> Result<(), String> {
+        let canonical = fs::canonicalize(target_path).unwrap_or_else(|_| target_path.to_path_buf());
+        let mut store = load_bindings_store().unwrap_or_default();
+        store
+            .bindings
+            .insert(BindingsStore::normalize_path_key(&canonical), binding);
+        save_bindings_store(&store)
+    }
+}
+
+/// Launch the native on-demand `WebView2` editor window.
+pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
+    let mut session = match EditorSession::open(initial_path) {
+        Ok(s) => s,
+        Err(err) => {
+            eprintln!("error: {err}");
+            return 2;
+        }
+    };
+
+    let html = build_bundled_html();
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+
+    let title = session.file_path.as_ref().map_or_else(
+        || "RdpCraft — New .rdp File".to_owned(),
+        |p| format!("RdpCraft — {}", p.file_name().unwrap_or_default().to_string_lossy()),
+    );
+
+    let window = match WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1240.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 560.0))
+        .build(&event_loop)
+    {
+        Ok(w) => w,
+        Err(err) => {
+            eprintln!("error creating window: {err}");
+            return 2;
+        }
+    };
+
+    let hwnd_raw = window_hwnd(&window);
+    if hwnd_raw != 0 {
+        apply_win11_window_chrome(hwnd_raw, true);
+    }
+
+    let webview = match WebViewBuilder::new()
+        .with_html(html)
+        .with_ipc_handler(move |req| {
+            let _ = proxy.send_event(UserEvent::IpcMessage(req.into_body()));
+        })
+        .build(&window)
+    {
+        Ok(wv) => wv,
+        Err(err) => {
+            eprintln!("error initializing WebView2: {err}");
+            return 2;
+        }
+    };
+
+    event_loop.run(move |event, _, control_flow| {
+        *control_flow = ControlFlow::Wait;
+
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::UserEvent(UserEvent::IpcMessage(raw)) => {
+                let response = handle_ipc_request(&mut session, &raw, hwnd_raw);
+                if let Ok(json_str) = serde_json::to_string(&response) {
+                    let script = format!("window.__rdpcraftReceive({json_str});");
+                    let _ = webview.evaluate_script(&script);
+                }
+            }
+            _ => {}
+        }
+    });
+}
+
+fn handle_ipc_request(
+    session: &mut EditorSession,
+    raw: &str,
+    hwnd_raw: isize,
+) -> serde_json::Value {
+    let req: IpcRequest = match serde_json::from_str(raw) {
+        Ok(r) => r,
+        Err(err) => {
+            return serde_json::json!({ "id": 0, "ok": false, "error": format!("Invalid IPC JSON: {err}") });
+        }
+    };
+
+    let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw);
+    match result {
+        Ok(data) => serde_json::json!({ "id": req.id, "ok": true, "data": data }),
+        Err(error) => serde_json::json!({ "id": req.id, "ok": false, "error": error }),
+    }
+}
+
+fn dispatch_action(
+    session: &mut EditorSession,
+    action: &str,
+    payload: &serde_json::Value,
+    hwnd_raw: isize,
+) -> Result<serde_json::Value, String> {
+    match action {
+        "init" => serde_json::to_value(session.build_dto()).map_err(|e| e.to_string()),
+        "set_theme" => {
+            let dark = payload
+                .get("dark")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            if hwnd_raw != 0 {
+                apply_win11_window_chrome(hwnd_raw, dark);
+            }
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "identify_monitors" => {
+            flash_identify_overlays(session.displays.clone(), 2500);
+            Ok(serde_json::json!({ "ok": true }))
+        }
+        "refresh_displays" => {
+            session.displays = enumerate_displays().map_err(|e| e.to_string())?;
+            Ok(serde_json::json!({ "displays": session.displays }))
+        }
+        "analyze" => {
+            let entries: Vec<UiEntry> = serde_json::from_value(
+                payload.get("entries").cloned().unwrap_or(serde_json::Value::Array(Vec::new())),
+            )
+            .map_err(|e| format!("invalid entries payload: {e}"))?;
+            session.apply_ui_entries(&entries);
+            let lint = lint_document(&session.current_doc, Some(&session.displays), &session.policy);
+            let diffs = session
+                .original_doc
+                .as_ref()
+                .map_or_else(Vec::new, |orig| orig.diff(&session.current_doc));
+            let scrubbed_report =
+                build_scrubbed_report(&session.current_doc, &lint, Some(&session.displays));
+            let signature: UiSignature = session.current_doc.signature_info().into();
+            Ok(serde_json::json!({
+                "lint": lint,
+                "diffs": diffs,
+                "scrubbed_report": scrubbed_report,
+                "signature": signature,
+            }))
+        }
+        "new_document" => {
+            session.file_path = None;
+            session.original_doc = None;
+            session.current_doc = seed_new_document(&session.policy);
+            serde_json::to_value(session.build_dto()).map_err(|e| e.to_string())
+        }
+        "open_dialog" => {
+            let Some(chosen) = pick_open_rdp_dialog() else {
+                return Ok(serde_json::Value::Null);
+            };
+            let bytes =
+                fs::read(&chosen).map_err(|e| format!("failed to read {}: {e}", chosen.display()))?;
+            let doc = RdpDocument::parse_bytes(&bytes)
+                .map_err(|e| format!("failed to parse {}: {e}", chosen.display()))?;
+            session.file_path = Some(chosen);
+            session.original_doc = Some(doc.clone());
+            session.current_doc = doc;
+            serde_json::to_value(session.build_dto()).map_err(|e| e.to_string())
+        }
+        "save" | "save_and_launch" => handle_save_action(session, payload, action == "save_and_launch"),
+        "resign_now" => {
+            let Some(path) = session.file_path.clone() else {
+                return Err("Save the .rdp file first before signing.".to_owned());
+            };
+            let Some(thumb) = session.policy.rdp_sign_cert_thumbprint.value.as_deref() else {
+                return Err("No RdpSignCertThumbprint configured.".to_owned());
+            };
+            run_rdpsign(&path, thumb)?;
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            let doc = RdpDocument::parse_bytes(&bytes).map_err(|e| e.to_string())?;
+            session.original_doc = Some(doc.clone());
+            session.current_doc = doc;
+            Ok(serde_json::json!({ "state": session.build_dto() }))
+        }
+        "export_sidecar" => {
+            let Some(path) = &session.file_path else {
+                return Err("Save the .rdp file first before exporting a portable sidecar.".to_owned());
+            };
+            let mut binding = session.build_binding_from_payload(payload);
+            binding.targets.clear();
+            let sidecar_path = save_sidecar_binding(
+                path,
+                &SidecarBinding {
+                    schema_version: 1,
+                    binding,
+                },
+            )?;
+            Ok(serde_json::json!({
+                "message": format!("Exported portable sidecar {}", sidecar_path.display()),
+            }))
+        }
+        _ => Err(format!("Unknown IPC action '{action}'")),
+    }
+}
+
+fn handle_save_action(
+    session: &mut EditorSession,
+    payload: &serde_json::Value,
+    and_launch: bool,
+) -> Result<serde_json::Value, String> {
+    let entries: Vec<UiEntry> = serde_json::from_value(
+        payload
+            .get("entries")
+            .cloned()
+            .unwrap_or(serde_json::Value::Array(Vec::new())),
+    )
+    .map_err(|e| format!("invalid entries payload: {e}"))?;
+    session.apply_ui_entries(&entries);
+    let resign = payload
+        .get("resign")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+
+    let target_path = if let Some(existing) = &session.file_path {
+        existing.clone()
+    } else {
+        let Some(chosen) = pick_save_rdp_dialog(Some("connection.rdp")) else {
+            return Err("Save canceled.".to_owned());
+        };
+        chosen
+    };
+
+    let save_res = save_rdp_document(
+        &target_path,
+        session.original_doc.as_ref(),
+        &session.current_doc,
+        &session.policy,
+        resign,
+        true,
+    )?;
+
+    let binding = session.build_binding_from_payload(payload);
+    EditorSession::persist_binding(&target_path, binding)?;
+
+    let reloaded_bytes = fs::read(&target_path)
+        .map_err(|e| format!("saved, but failed to reload {}: {e}", target_path.display()))?;
+    let reloaded = RdpDocument::parse_bytes(&reloaded_bytes)
+        .map_err(|e| format!("reloaded .rdp parse error: {e}"))?;
+    session.file_path = Some(target_path.clone());
+    session.original_doc = Some(reloaded.clone());
+    session.current_doc = reloaded;
+
+    let mut msg = if save_res.resigned {
+        format!("Saved & re-signed {}.", target_path.display())
+    } else if let Some(warn) = save_res.signature_warning {
+        format!("Saved {} ({warn})", target_path.display())
+    } else {
+        format!("Saved {} and monitor binding.", target_path.display())
+    };
+
+    if and_launch {
+        let launch = launch_rdp_file(&target_path)?;
+        msg = format!("{msg} {}", launch.message);
+    }
+
+    Ok(serde_json::json!({
+        "message": msg,
+        "state": session.build_dto(),
+    }))
+}
+
+fn seed_new_document(policy: &EffectivePolicy) -> RdpDocument {
+    // 1. Corporate GPO DefaultTemplatePath if configured & readable.
+    if let Some(tpl) = policy.default_template_path.value.as_deref()
+        && let Ok(bytes) = fs::read(tpl)
+        && let Ok(doc) = RdpDocument::parse_bytes(&bytes)
+    {
+        return doc;
+    }
+
+    // 2. Windows Default.rdp if present.
+    if let Some(default_rdp) = default_mstsc_rdp_path()
+        && let Ok(bytes) = fs::read(default_rdp)
+        && let Ok(doc) = RdpDocument::parse_bytes(&bytes)
+    {
+        return doc;
+    }
+
+    // 3. Clean sensible defaults.
+    let mut doc = RdpDocument::default();
+    doc.set("full address", RdpValueType::Str, "");
+    doc.set("screen mode id", RdpValueType::Int, "2");
+    doc.set("use multimon", RdpValueType::Int, "1");
+    doc.set("session bpp", RdpValueType::Int, "32");
+    doc.set("compression", RdpValueType::Int, "1");
+    doc.set("keyboardhook", RdpValueType::Int, "2");
+    doc.set("audiomode", RdpValueType::Int, "0");
+    doc.set("redirectclipboard", RdpValueType::Int, "1");
+    doc.set("enablecredsspsupport", RdpValueType::Int, "1");
+    doc.set("dynamic resolution", RdpValueType::Int, "1");
+    doc
+}
+
+fn build_bundled_html() -> String {
+    INDEX_HTML_RAW
+        .replace("/*__RDPCRAFT_CSS__*/", STYLES_CSS)
+        .replace("<link rel=\"stylesheet\" href=\"styles.css\" />", "")
+        .replace("/*__RDPCRAFT_JS__*/", APP_JS)
+        .replace("<script src=\"app.js\"></script>", "")
+}
+
+#[cfg(windows)]
+fn window_hwnd(window: &tao::window::Window) -> isize {
+    use tao::platform::windows::WindowExtWindows;
+    window.hwnd()
+}
+
+#[cfg(not(windows))]
+fn window_hwnd(_window: &tao::window::Window) -> isize {
+    0
+}

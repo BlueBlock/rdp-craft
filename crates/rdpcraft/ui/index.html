@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>RdpCraft — Windows .rdp Editor &amp; Monitor Anchor</title>
+  <style id="rdpcraft-inline-css">/*__RDPCRAFT_CSS__*/</style>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Calm Topbar (no AI buttons here) -->
+    <header class="topbar">
+      <div class="brand-group">
+        <svg class="brand-mark" viewBox="0 0 36 36" width="28" height="28" aria-hidden="true">
+          <defs>
+            <linearGradient id="rcBg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#0f172a"/>
+              <stop offset="100%" stop-color="#1e293b"/>
+            </linearGradient>
+            <linearGradient id="rcMon" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#0284c7"/>
+              <stop offset="100%" stop-color="#38bdf8"/>
+            </linearGradient>
+          </defs>
+          <rect x="1.5" y="1.5" width="33" height="33" rx="8" fill="url(#rcBg)" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1.5"/>
+          <rect x="5.5" y="8" width="13.5" height="12" rx="1.5" fill="url(#rcMon)"/>
+          <circle cx="9.2" cy="11.5" r="1.6" fill="#f8fafc"/>
+          <rect x="20" y="10.2" width="10.5" height="9.8" rx="1.2" fill="#334155" stroke="#7dd3fc" stroke-width="1.2"/>
+          <rect x="18.6" y="12" width="1.8" height="6" rx="0.8" fill="#bae6fd"/>
+          <rect x="16.2" y="21.5" width="3.6" height="4" fill="#e2e8f0"/>
+          <rect x="10.5" y="25.5" width="15" height="2.4" rx="1" fill="#e2e8f0"/>
+        </svg>
+        <div class="file-meta">
+          <div class="file-title-row">
+            <span class="app-name">RdpCraft</span>
+            <span class="sep">/</span>
+            <span id="file-name" class="file-name" title="">untitled.rdp</span>
+            <span id="dirty-dot" class="dirty-dot hidden" title="Unsaved changes">●</span>
+            <span id="encoding-pill" class="pill pill-neutral">UTF-16 LE</span>
+            <span id="mode-pill" class="pill pill-info">Desktop</span>
+          </div>
+          <div id="file-path" class="file-path">New .rdp file</div>
+        </div>
+      </div>
+
+      <div class="status-and-actions">
+        <div class="status-pills">
+          <button id="sig-badge" class="pill pill-btn pill-warn" type="button" title="Inspect digital signature &amp; signscope">Unsigned</button>
+          <button id="lint-badge" class="pill pill-btn pill-ok" type="button" title="Inspect .rdp lint findings">0 issues</button>
+          <button id="policy-badge" class="pill pill-btn pill-neutral" type="button" title="View effective Group Policy">Policy</button>
+        </div>
+
+        <div class="action-bar">
+          <button id="btn-new" class="btn btn-ghost" type="button" title="Create new .rdp file (or clone Default.rdp)">New</button>
+          <button id="btn-open" class="btn btn-ghost" type="button" title="Open an existing .rdp file">Open</button>
+          <button id="btn-diff" class="btn btn-secondary" type="button" title="Toggle live raw .rdp diff preview (Ctrl+D)">
+            Diff <kbd>Ctrl+D</kbd>
+          </button>
+          <button id="btn-save" class="btn btn-secondary" type="button" title="Save .rdp file and monitor binding (Ctrl+S)">
+            Save <kbd>Ctrl+S</kbd>
+          </button>
+          <button id="btn-launch" class="btn btn-primary" type="button" title="Save, resolve pinned monitors, and launch mstsc.exe (Ctrl+Enter)">
+            Save &amp; Launch
+          </button>
+          <button id="btn-theme" class="btn btn-icon" type="button" aria-label="Toggle light or dark theme" title="Toggle Dark / Light theme">
+            <span id="theme-icon" aria-hidden="true">☀</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Toast / Inline Feedback Banner -->
+    <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+    <!-- Main 2-Column Workspace -->
+    <main class="workspace">
+      <!-- Left: Proportional Live Interactive Monitor Canvas -->
+      <section class="panel monitor-panel" aria-labelledby="monitor-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="monitor-heading">Display Topology &amp; Monitor Pinning</h2>
+            <p class="panel-sub">Click screens to pin by hardware EDID/path · ★ marks remote primary (first in <code>selectedmonitors</code>)</p>
+          </div>
+          <div class="panel-header-actions">
+            <span id="contiguity-pill" class="pill pill-ok">Contiguous</span>
+            <span id="dpi-pill" class="pill pill-info hidden">Mixed DPI</span>
+          </div>
+        </div>
+
+        <div class="canvas-frame">
+          <svg id="monitor-svg" class="monitor-svg" viewBox="0 0 680 280" role="img" aria-label="Proportional interactive Windows monitor layout"></svg>
+        </div>
+
+        <div id="contiguity-alert" class="inline-alert alert-danger hidden" role="alert"></div>
+
+        <div class="monitor-controls">
+          <div class="control-row">
+            <div class="btn-group">
+              <button id="btn-identify" class="btn btn-secondary" type="button" title="Flash big monitor numbers on your physical displays (I)">
+                Identify Monitors <kbd>I</kbd>
+              </button>
+              <button id="btn-refresh-displays" class="btn btn-ghost" type="button" title="Re-query live Windows CCD / EnumDisplayMonitors">
+                Refresh
+              </button>
+            </div>
+
+            <div class="segmented" role="group" aria-label="Window Mode">
+              <button class="seg-btn active" data-window-mode="fullscreen" type="button">Fullscreen</button>
+              <button class="seg-btn" data-window-mode="windowed" type="button">Windowed</button>
+              <button class="seg-btn" data-window-mode="windowed_maximized" type="button">Maximized</button>
+            </div>
+          </div>
+
+          <div class="control-row control-grid">
+            <label class="field-inline">
+              <span>Disconnect Fallback Rule</span>
+              <select id="fallback-select" class="input-select">
+                <option value="primary_only">Primary Monitor Only</option>
+                <option value="leftmost_2">Leftmost 2 Monitors</option>
+                <option value="rightmost_2">Rightmost 2 Monitors</option>
+                <option value="all_external">All External (Skip Internal)</option>
+                <option value="all_monitors">All Connected Monitors</option>
+              </select>
+            </label>
+
+            <div class="binding-summary">
+              <span class="summary-label">Resolved Preview</span>
+              <code id="resolved-preview" class="summary-code">use multimon:i:1 · selectedmonitors:s:0</code>
+            </div>
+          </div>
+
+          <div class="binding-footer">
+            <span id="binding-source-note" class="muted-note">Stored per-machine in <code>%APPDATA%\RdpCraft\bindings.toml</code></span>
+            <button id="btn-export-sidecar" class="btn btn-link" type="button" title="Write an opt-in portable .rdp.toml sidecar beside this file">
+              Export Portable Sidecar (.rdp.toml)
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right: Keyboard-First .rdp Settings Explorer -->
+      <section class="panel settings-panel" aria-labelledby="settings-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="settings-heading">.rdp Configuration Keys</h2>
+            <p class="panel-sub">Lossless round-trip editing · press <kbd>/</kbd> or <kbd>Ctrl+K</kbd> to filter any standard, hidden, or RemoteApp key</p>
+          </div>
+          <div class="search-wrap">
+            <input id="key-search" class="input-search" type="search" placeholder="Filter keys (e.g. multimon, gateway, remoteapp)..." aria-label="Filter .rdp keys" />
+          </div>
+        </div>
+
+        <nav class="category-tabs" id="category-tabs" aria-label="Setting categories"></nav>
+
+        <div id="settings-list" class="settings-list"></div>
+
+        <!-- Custom Key Adder (visible in Raw/Custom or All) -->
+        <form id="add-custom-form" class="add-custom-bar">
+          <input id="custom-key-name" class="input-text" type="text" placeholder="Add raw .rdp key name (e.g. camerastoredirect)" aria-label="Custom key name" />
+          <select id="custom-key-type" class="input-select compact" aria-label="Custom key type">
+            <option value="s">:s: String</option>
+            <option value="i">:i: Integer</option>
+            <option value="b">:b: Binary</option>
+          </select>
+          <input id="custom-key-value" class="input-text" type="text" placeholder="Value" aria-label="Custom key value" />
+          <button class="btn btn-secondary" type="submit">Add Key</button>
+        </form>
+      </section>
+    </main>
+
+    <!-- Collapsible Bottom Drawer: Raw .rdp Diff Preview -->
+    <section id="diff-drawer" class="drawer hidden" aria-labelledby="diff-drawer-title">
+      <div class="drawer-header">
+        <div class="drawer-title-wrap">
+          <h3 id="diff-drawer-title">Live Raw .rdp Diff Preview</h3>
+          <span id="diff-signscope-warn" class="pill pill-warn hidden">Touches signscope — will invalidate signature unless re-signed</span>
+        </div>
+        <div class="drawer-actions">
+          <button id="btn-save-resign" class="btn btn-secondary hidden" type="button">Save &amp; Re-sign</button>
+          <button class="btn btn-ghost drawer-close" data-close="diff-drawer" type="button">Close <kbd>Esc</kbd></button>
+        </div>
+      </div>
+      <div id="diff-body" class="diff-body"></div>
+    </section>
+
+    <!-- Collapsible Bottom Drawer: Lint, Signature & Scrubbed Report / Copy AI Prompt -->
+    <section id="diag-drawer" class="drawer hidden" aria-labelledby="diag-drawer-title">
+      <div class="drawer-header">
+        <div class="drawer-title-wrap">
+          <h3 id="diag-drawer-title">Lint, Signature &amp; Scrubbed Diagnostics</h3>
+          <span id="diag-sig-pill" class="pill pill-neutral">Signature Status</span>
+        </div>
+        <div class="drawer-actions">
+          <button id="btn-resign-now" class="btn btn-secondary hidden" type="button">Re-sign Now (rdpsign.exe)</button>
+          <button class="btn btn-ghost drawer-close" data-close="diag-drawer" type="button">Close <kbd>Esc</kbd></button>
+        </div>
+      </div>
+
+      <div class="diag-grid">
+        <div class="diag-col">
+          <h4>Lint Findings &amp; Signscope</h4>
+          <div id="signscope-box" class="signscope-box"></div>
+          <div id="lint-list" class="lint-list"></div>
+        </div>
+
+        <div class="diag-col">
+          <div class="scrub-header">
+            <h4>Scrubbed Share-Safe Report</h4>
+            <div class="scrub-actions">
+              <button id="btn-copy-report" class="btn btn-secondary" type="button">Copy Scrubbed Report</button>
+              <button id="btn-copy-ai-prompt" class="btn btn-accent" type="button">Copy AI Prompt</button>
+            </div>
+          </div>
+          <p class="muted-note">Hostnames, private IPs, usernames, passwords, cert thumbprints, monitor serials, and local user paths are redacted automatically. Edit below before copying if desired.</p>
+          <textarea id="scrubbed-preview" class="scrubbed-textarea" rows="10" spellcheck="false" aria-label="Editable scrubbed report preview"></textarea>
+          <div id="copy-status" class="copy-status" role="status" aria-live="polite"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quiet Footer -->
+    <footer class="footer">
+      <div class="footer-left">
+        <span>100% Local · Zero Telemetry · Native <code>mstsc.exe</code></span>
+        <span id="host-mode-note" class="muted-note"></span>
+      </div>
+      <div class="footer-right">
+        <button id="btn-open-policy" class="btn btn-link" type="button">Effective Policy</button>
+        <button id="btn-open-guide" class="btn btn-link" type="button">Quick Guide</button>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Effective Policy Modal -->
+  <div id="policy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="policy-modal-title">Effective Group Policy &amp; Configuration</h3>
+        <button class="btn btn-ghost modal-close" data-close="policy-modal" type="button">Close <kbd>Esc</kbd></button>
+      </div>
+      <p class="muted-note">Precedence: <code>HKLM\Software\Policies\RdpCraft</code> → <code>HKCU\Software\Policies\RdpCraft</code> → <code>%APPDATA%\RdpCraft\config.toml</code> → Defaults.</p>
+      <div id="policy-table-wrap" class="policy-table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- Opt-In Quick Guide Modal (never auto-opens) -->
+  <div id="guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="guide-modal-title">RdpCraft Quick Guide</h3>
+        <button class="btn btn-ghost modal-close" data-close="guide-modal" type="button">Close <kbd>Esc</kbd></button>
+      </div>
+      <div class="guide-grid">
+        <div class="guide-card">
+          <h4>1. Drift-Proof Monitor Pinning</h4>
+          <p>Click displays on the topology canvas and star your remote primary. RdpCraft saves stable EDID/device-path bindings and resolves live <code>mstsc /l</code> IDs at launch.</p>
+        </div>
+        <div class="guide-card">
+          <h4>2. Keyboard Shortcuts</h4>
+          <p><kbd>/</kbd> or <kbd>Ctrl+K</kbd> filter keys · <kbd>I</kbd> identify screens · <kbd>Ctrl+D</kbd> raw diff · <kbd>Ctrl+S</kbd> save · <kbd>Ctrl+Enter</kbd> save &amp; launch.</p>
+        </div>
+        <div class="guide-card">
+          <h4>3. Signature Safety</h4>
+          <p>Signed <code>.rdp</code> files are never silently corrupted. Preview <code>signscope</code> impacts in the Diff drawer and optionally re-sign via <code>rdpsign.exe</code>.</p>
+        </div>
+        <div class="guide-card">
+          <h4>4. Enterprise &amp; Privacy</h4>
+          <p>Credentials stay strictly in Windows Credential Manager. All scrubbed exports redact IPs, hostnames, users, paths, and monitor serials locally.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script id="rdpcraft-inline-js">/*__RDPCRAFT_JS__*/</script>
+  <script src="app.js"></script>
+</body>
+</html>
