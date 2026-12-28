@@ -21,22 +21,6 @@
 
 ---
 
-## Quick Install (Windows 10 / 11)
-
-Run from a **normal (non-admin) PowerShell** — [packaging/Install-RdpCraft.ps1](packaging/Install-RdpCraft.ps1) downloads the latest `.msi` + `SHA256SUMS` from GitHub Releases, verifies the SHA-256 checksum, requests UAC approval only for the `.msi` step (`msiexec /qb`, or `/qn` if already elevated), and automatically registers the Win11 top-level menu if Developer Mode is enabled:
-
-```powershell
-irm https://raw.githubusercontent.com/BlueBlock/rdp-craft/main/packaging/Install-RdpCraft.ps1 | iex
-```
-
-Or install per-user with **zero elevation** (Portable ZIP into `%LOCALAPPDATA%\Programs\RdpCraft`):
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/BlueBlock/rdp-craft/main/packaging/Install-RdpCraft.ps1))) -Portable
-```
-
----
-
 ## Distribution & Installation Modes
 
 All three distribution modes ship the exact same Rust binaries (`rdpcraft.exe`, `rdpcraft.com`, `rdpcraft_shell_ext.dll`, `rdpcraft.ico`) and build with 100% open-source / Windows SDK tooling. Official release archives on GitHub Releases include `SHA256SUMS` and GitHub SLSA build provenance attestations.
