@@ -12,6 +12,7 @@ use rdpcraft_core::policy::{BindingsStore, EffectivePolicy, SidecarBinding};
 use rdpcraft_core::rdp::{RdpDiffItem, RdpDocument, RdpEncoding, RdpValueType, SignatureInfo};
 use rdpcraft_core::redact::build_scrubbed_report;
 use rdpcraft_core::schema::RDP_KEY_CATALOG;
+use rdpcraft_win::audit::{AuditLevel, audit_log_path, emit_audit_event};
 use rdpcraft_win::displays::enumerate_displays;
 use rdpcraft_win::drives::{LocalDriveInfo, list_local_drives};
 use rdpcraft_win::gpo::{
@@ -21,16 +22,16 @@ use rdpcraft_win::gpo::{
 use rdpcraft_win::identify::flash_identify_overlays;
 use rdpcraft_win::launcher::{
     apply_win11_window_chrome, apply_window_icon, launch_rdp_file, pick_open_rdp_dialog,
-    pick_save_rdp_dialog, run_rdpsign, save_rdp_document,
+    pick_save_rdp_dialog, run_rdpsign, save_rdp_document, show_gui_error_if_no_console,
 };
-use rdpcraft_win::paths::default_mstsc_rdp_path;
+use rdpcraft_win::paths::{default_mstsc_rdp_path, webview2_data_dir};
 use rdpcraft_win::update::{check_for_updates, open_release_url};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
 
 const INDEX_HTML_RAW: &str = include_str!("../ui/index.html");
 const STYLES_CSS: &str = include_str!("../ui/styles.css");
@@ -292,7 +293,7 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     let mut session = match EditorSession::open(initial_path) {
         Ok(s) => s,
         Err(err) => {
-            eprintln!("error: {err}");
+            report_startup_error(&EffectivePolicy::default(), &format!("Failed to open editor: {err}"));
             return 2;
         }
     };
@@ -315,7 +316,7 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     {
         Ok(w) => w,
         Err(err) => {
-            eprintln!("error creating window: {err}");
+            report_startup_error(&session.policy, &format!("Failed to create editor window: {err}"));
             return 2;
         }
     };
@@ -326,7 +327,22 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
         apply_window_icon(hwnd_raw);
     }
 
-    let webview = match WebViewBuilder::new()
+    // Store WebView2 user data under %LOCALAPPDATA%\RdpCraft\WebView2 so launching from read-only
+    // C:\Program Files\RdpCraft never fails with E_ACCESSDENIED (0x80070005).
+    let wv_data_dir = webview2_data_dir();
+    if let Err(err) = fs::create_dir_all(&wv_data_dir) {
+        report_startup_error(
+            &session.policy,
+            &format!(
+                "Failed to prepare WebView2 user-data directory {}: {err}",
+                wv_data_dir.display()
+            ),
+        );
+        return 2;
+    }
+    let mut web_context = WebContext::new(Some(wv_data_dir));
+
+    let webview = match WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(html)
         .with_ipc_handler(move |req| {
             let _ = proxy.send_event(UserEvent::IpcMessage(req.into_body()));
@@ -335,7 +351,12 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     {
         Ok(wv) => wv,
         Err(err) => {
-            eprintln!("error initializing WebView2: {err}");
+            report_startup_error(
+                &session.policy,
+                &format!(
+                    "Failed to initialize Microsoft Edge WebView2 Runtime: {err}\n\nCheck `rdpcraft doctor` and ensure Microsoft Edge WebView2 Runtime is installed."
+                ),
+            );
             return 2;
         }
     };
@@ -366,6 +387,14 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
             _ => {}
         }
     });
+}
+
+fn report_startup_error(policy: &EffectivePolicy, msg: &str) {
+    eprintln!("error: {msg}");
+    emit_audit_event(policy, AuditLevel::Error, 2001, "editor_startup_error", msg);
+    let log_hint = audit_log_path();
+    let dialog_msg = format!("{msg}\n\nLog: {}", log_hint.display());
+    show_gui_error_if_no_console("RdpCraft — Startup Error", &dialog_msg);
 }
 
 fn handle_ipc_request(

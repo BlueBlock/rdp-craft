@@ -254,7 +254,7 @@
     const safe = String(rawText || "")
       .trim()
       .replace(/<\/scrubbed_rdp_report\s*>/gi, "[/scrubbed_rdp_report]");
-    const version = (state && state.app_version) || "0.1.2";
+    const version = (state && state.app_version) || "0.1.3";
     return [
       "You are helping me review and troubleshoot a Windows `.rdp` configuration from `RdpCraft` using the scrubbed report below.",
       "",
@@ -382,7 +382,7 @@
     const openBtn = document.getElementById("btn-open-release");
     const recheckBtn = document.getElementById("btn-recheck-updates");
 
-    curEl.textContent = `v${(state && state.app_version) || "0.1.2"}`;
+    curEl.textContent = `v${(state && state.app_version) || "0.1.3"}`;
     recheckBtn.disabled = updateChecking || disableUpdate;
     recheckBtn.textContent = updateChecking ? "Checking…" : "Check Now";
 

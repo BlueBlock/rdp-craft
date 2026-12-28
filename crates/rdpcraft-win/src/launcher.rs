@@ -415,6 +415,38 @@ pub fn apply_window_icon(hwnd_raw: isize) {
     }
 }
 
+/// Show a native Win32 error dialog when launched interactively without an attached stderr handle
+/// (such as from Start Menu or File Explorer) so GUI startup errors never vanish silently.
+pub fn show_gui_error_if_no_console(title: &str, message: &str) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE};
+        use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
+        use windows::core::PCWSTR;
+
+        let has_stderr = unsafe { GetStdHandle(STD_ERROR_HANDLE) }
+            .is_ok_and(|h| !h.is_invalid() && !h.0.is_null());
+        if has_stderr {
+            return;
+        }
+
+        let t = crate::gpo::to_wide_null(title);
+        let m = crate::gpo::to_wide_null(message);
+        unsafe {
+            let _ = MessageBoxW(
+                None,
+                PCWSTR(m.as_ptr()),
+                PCWSTR(t.as_ptr()),
+                MB_OK | MB_ICONERROR,
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (title, message);
+    }
+}
+
 /// Native Win32 Open `.rdp` file dialog.
 pub fn pick_open_rdp_dialog() -> Option<PathBuf> {
     #[cfg(windows)]

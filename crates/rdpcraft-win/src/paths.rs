@@ -51,5 +51,18 @@ pub fn update_cache_path() -> PathBuf {
             .join("RdpCraft")
             .join("update-cache.json");
     }
-    PathBuf::from(".rdpcraft-cache").join("update-cache.json")
+    std::env::temp_dir().join("RdpCraft").join("update-cache.json")
+}
+
+/// Writable per-user `WebView2` user-data directory (`%LOCALAPPDATA%\RdpCraft\WebView2`).
+///
+/// Explicitly passing this to `wry::WebContext` prevents `Edge WebView2` from attempting to
+/// create `rdpcraft.exe.WebView2` inside a read-only `C:\Program Files\RdpCraft` directory.
+pub fn webview2_data_dir() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return PathBuf::from(local).join("RdpCraft").join("WebView2");
+    }
+    std::env::temp_dir().join("RdpCraft").join("WebView2")
 }
