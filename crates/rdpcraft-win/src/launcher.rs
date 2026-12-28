@@ -256,9 +256,7 @@ pub fn launch_rdp_file(path: &Path) -> Result<LaunchResult, String> {
     };
 
     let mstsc = system32_exe("mstsc.exe");
-    Command::new(&mstsc)
-        .arg(&launch_target)
-        .spawn()
+    crate::process::spawn_detached_no_inherit(&mstsc, &[launch_target.as_os_str()], false)
         .map_err(|e| format!("failed to spawn mstsc.exe: {e}"))?;
 
     let msg = if let Some(p) = &plan {

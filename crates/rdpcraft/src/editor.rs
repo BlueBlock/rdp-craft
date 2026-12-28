@@ -29,6 +29,9 @@ use rdpcraft_win::shell_menu::{
     MenuScope, SparseInstallOptions, default_sparse_stage_dir, install_sparse_menu,
     shell_menu_status, uninstall_shell_menu,
 };
+use rdpcraft_win::tray::{
+    set_tray_autostart, start_tray_background, stop_tray_background, tray_status,
+};
 use rdpcraft_win::update::{check_for_updates, install_update, open_release_url};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
@@ -474,6 +477,14 @@ fn handle_ipc_request(
         return None;
     }
 
+    if matches!(
+        req.action.as_str(),
+        "tray_status" | "tray_start" | "tray_stop" | "tray_set_autostart"
+    ) {
+        spawn_tray_task(req.action, req.payload, req.id, proxy.clone());
+        return None;
+    }
+
     let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw);
     Some(match result {
         Ok(data) => serde_json::json!({ "id": req.id, "ok": true, "data": data }),
@@ -523,6 +534,39 @@ fn spawn_shell_menu_task(
                 })
             }
             _ => Err("unsupported shell menu action".to_owned()),
+        };
+        let envelope = match outcome {
+            Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),
+            Err(error) => serde_json::json!({ "id": req_id, "ok": false, "error": error }),
+        };
+        if let Ok(json_str) = serde_json::to_string(&envelope) {
+            let _ = tx.send_event(UserEvent::IpcResponse(json_str));
+        }
+    });
+}
+
+fn spawn_tray_task(
+    action: String,
+    payload: serde_json::Value,
+    req_id: u64,
+    tx: tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    std::thread::spawn(move || {
+        let outcome: Result<serde_json::Value, String> = match action.as_str() {
+            "tray_status" => serde_json::to_value(tray_status()).map_err(|e| e.to_string()),
+            "tray_start" => start_tray_background()
+                .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string())),
+            "tray_stop" => stop_tray_background()
+                .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string())),
+            "tray_set_autostart" => {
+                let enabled = payload
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                set_tray_autostart(enabled)
+                    .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
+            }
+            _ => Err("unsupported tray action".to_owned()),
         };
         let envelope = match outcome {
             Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),

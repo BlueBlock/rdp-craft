@@ -16,9 +16,7 @@
 #![allow(clippy::inline_always)]
 
 use std::ffi::c_void;
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use windows::Win32::Foundation::{
@@ -30,7 +28,6 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
 use windows::Win32::UI::Shell::{
     ECF_DEFAULT, ECF_HASSUBCOMMANDS, ECS_ENABLED, IEnumExplorerCommand, IEnumExplorerCommand_Impl,
     IExplorerCommand, IExplorerCommand_Impl, IShellItemArray, SIGDN_FILESYSPATH,
@@ -222,11 +219,14 @@ impl IExplorerCommand_Impl for LeafExplorerCommand_Impl {
             return Ok(());
         };
         for rdp_path in paths {
-            let _ = Command::new(&exe)
-                .arg(self.action.cli_verb())
-                .arg(&rdp_path)
-                .creation_flags(CREATE_NO_WINDOW.0)
-                .spawn();
+            let _ = rdpcraft_win::process::spawn_detached_no_inherit(
+                &exe,
+                &[
+                    std::ffi::OsStr::new(self.action.cli_verb()),
+                    rdp_path.as_os_str(),
+                ],
+                true,
+            );
         }
         Ok(())
     }

@@ -15,7 +15,6 @@
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rdpcraft_core::policy::EffectivePolicy;
@@ -258,15 +257,19 @@ fn download_verify_and_launch_msi(
     }
 
     let msiexec = system32_exe("msiexec.exe");
-    let mut cmd = Command::new(&msiexec);
-    cmd.arg("/i")
-        .arg(&final_path)
-        .arg("/qb")
-        .arg("/norestart")
-        .arg("/L*v")
-        .arg(&msi_log);
-    cmd.spawn()
-        .map_err(|e| format!("failed to launch {}: {e}", msiexec.display()))?;
+    crate::process::spawn_detached_no_inherit(
+        &msiexec,
+        &[
+            std::ffi::OsStr::new("/i"),
+            final_path.as_os_str(),
+            std::ffi::OsStr::new("/qb"),
+            std::ffi::OsStr::new("/norestart"),
+            std::ffi::OsStr::new("/L*v"),
+            msi_log.as_os_str(),
+        ],
+        false,
+    )
+    .map_err(|e| format!("failed to launch {}: {e}", msiexec.display()))?;
 
     let message = format!(
         "SHA-256 verified ({}). Launched Windows Installer for v{target_version} - exiting RdpCraft so files can be updated cleanly.",

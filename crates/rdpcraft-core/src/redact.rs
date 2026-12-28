@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn scrubs_hosts_ips_users_passwords_signatures_and_paths() {
         let raw = concat!(
-            "full address:s:10.2.20.95:3390\r\n",
+            "full address:s:10.198.51.42:3390\r\n",
             "gatewayhostname:s:gw.internal.local\r\n",
             "username:s:alice\r\n",
             "domain:s:CORP\r\n",
@@ -302,7 +302,7 @@ mod tests {
         let lint = lint_document(&doc, None, &EffectivePolicy::default());
         let report = build_scrubbed_report(&doc, &lint, None);
 
-        assert!(!report.contains("10.2.20.95"));
+        assert!(!report.contains("10.198.51.42"));
         assert!(!report.contains("gw.internal.local"));
         assert!(!report.contains("alice"));
         assert!(!report.contains("CORP"));

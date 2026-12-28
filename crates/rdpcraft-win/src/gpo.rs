@@ -85,6 +85,23 @@ pub fn save_sidecar_binding(rdp_path: &Path, sidecar: &SidecarBinding) -> Result
     Ok(path)
 }
 
+/// Atomically persist user preferences into `%APPDATA%\RdpCraft\config.toml`.
+pub fn save_user_config_layer(layer: &PolicyLayer) -> Result<(), String> {
+    let path = user_config_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    let body = toml::to_string_pretty(layer)
+        .map_err(|e| format!("failed to serialize user config: {e}"))?;
+    let tmp = path.with_extension("toml.tmp");
+    fs::write(&tmp, body).map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+    let _ = fs::remove_file(&path);
+    fs::rename(&tmp, &path)
+        .map_err(|e| format!("failed to replace {}: {e}", path.display()))?;
+    Ok(())
+}
+
 fn load_user_config() -> (PolicyLayer, Option<String>) {
     let path = user_config_path();
     if !path.is_file() {

@@ -7,6 +7,343 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
+/// Registry subkey under `HKCU` for per-user Windows sign-in startup entries.
+pub const RUN_STARTUP_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+/// Registry value name under `HKCU\...\Run` for the `RdpCraft` tray watcher.
+pub const RUN_STARTUP_VALUE_NAME: &str = "RdpCraftTray";
+
+/// Current operational and sign-in startup status of the pure-Win32 `RdpCraft` tray watcher.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrayStatus {
+    pub running: bool,
+    pub autostart_registered: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub autostart_command: Option<String>,
+    pub gpo_locked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpo_enforced_value: Option<bool>,
+    pub watched_directories: Vec<String>,
+}
+
+/// Inspect whether the tray watcher is running, whether sign-in autostart is registered, and any
+/// `TrayAutoStart` GPO lock.
+pub fn tray_status() -> TrayStatus {
+    let loaded = crate::gpo::load_effective_policy();
+    let eff = &loaded.effective;
+    let autostart_command = read_hkcu_run_value();
+    TrayStatus {
+        running: is_tray_running(),
+        autostart_registered: autostart_command.is_some(),
+        autostart_command,
+        gpo_locked: eff.tray_auto_start.locked,
+        gpo_enforced_value: eff.tray_auto_start.locked.then_some(eff.tray_auto_start.value),
+        watched_directories: eff.watched_directories.value.clone(),
+    }
+}
+
+/// Start `rdpcraft.exe tray` detached in the background if not already running.
+pub fn start_tray_background() -> Result<TrayStatus, String> {
+    if is_tray_running() {
+        return Ok(tray_status());
+    }
+
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::time::{Duration, Instant};
+
+        let exe = std::env::current_exe()
+            .map_err(|e| format!("failed to resolve current rdpcraft.exe path: {e}"))?;
+        crate::process::spawn_detached_no_inherit(&exe, &[OsStr::new("tray")], true)
+            .map_err(|e| format!("failed to start tray watcher {}: {e}", exe.display()))?;
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if is_tray_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+
+        let st = tray_status();
+        if !st.running {
+            return Err("Tray watcher process did not initialize its message window in time.".to_owned());
+        }
+        Ok(st)
+    }
+
+    #[cfg(not(windows))]
+    {
+        Err("System tray watcher is Windows-only".to_owned())
+    }
+}
+
+/// Gracefully stop the running `RdpCraft` tray watcher window (removing its tray icon cleanly).
+pub fn stop_tray_background() -> Result<TrayStatus, String> {
+    #[cfg(windows)]
+    {
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::{LPARAM, WPARAM};
+        use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+        if let Some(hwnd) = find_tray_window() {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                if !is_tray_running() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(tray_status())
+    }
+
+    #[cfg(not(windows))]
+    {
+        Err("System tray watcher is Windows-only".to_owned())
+    }
+}
+
+/// Enable or disable per-user Windows sign-in startup (`HKCU\...\Run\RdpCraftTray`), honoring
+/// GPO `TrayAutoStart` locks and persisting user preference to `%APPDATA%\RdpCraft\config.toml`.
+pub fn set_tray_autostart(enabled: bool) -> Result<TrayStatus, String> {
+    let loaded = crate::gpo::load_effective_policy();
+    let eff = &loaded.effective;
+    if eff.tray_auto_start.locked && eff.tray_auto_start.value != enabled {
+        return Err(format!(
+            "Blocked by Group Policy (TrayAutoStart={} is locked by your administrator).",
+            u8::from(eff.tray_auto_start.value)
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("failed to resolve rdpcraft.exe path: {e}"))?;
+            let cmd = format!("\"{}\" tray", exe.display());
+            write_hkcu_run_value(&cmd)?;
+        } else {
+            delete_hkcu_run_value()?;
+        }
+
+        let mut updated_user = loaded.user;
+        updated_user.tray_auto_start = Some(enabled);
+        let _ = crate::gpo::save_user_config_layer(&updated_user);
+
+        crate::audit::emit_audit_event(
+            eff,
+            crate::audit::AuditLevel::Info,
+            1005,
+            "tray_autostart_updated",
+            &format!("Updated RdpCraft tray sign-in autostart to {enabled}"),
+        );
+
+        Ok(tray_status())
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        Err("Tray sign-in autostart is Windows-only".to_owned())
+    }
+}
+
+/// Return `true` if the `RdpCraft` tray watcher message window is currently active in this session.
+pub fn is_tray_running() -> bool {
+    #[cfg(windows)]
+    {
+        find_tray_window().is_some()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
+fn find_tray_window() -> Option<windows::Win32::Foundation::HWND> {
+    use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
+    use windows::core::PCWSTR;
+
+    let class_w = crate::gpo::to_wide_null("RdpCraftTrayMessageWindow");
+    let hwnd = unsafe { FindWindowW(PCWSTR(class_w.as_ptr()), PCWSTR::null()) }.ok()?;
+    (!hwnd.0.is_null()).then_some(hwnd)
+}
+
+#[cfg(windows)]
+fn read_hkcu_run_value() -> Option<String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let sub_w = crate::gpo::to_wide_null(RUN_STARTUP_SUBKEY);
+    let mut hkey = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &raw mut hkey,
+        )
+    } != ERROR_SUCCESS
+    {
+        return None;
+    }
+
+    let name_w = crate::gpo::to_wide_null(RUN_STARTUP_VALUE_NAME);
+    let mut val_type = REG_VALUE_TYPE(0);
+    let mut byte_len = 0u32;
+    let rc1 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&raw mut val_type),
+            None,
+            Some(&raw mut byte_len),
+        )
+    };
+    let result = if rc1 == ERROR_SUCCESS
+        && byte_len > 0
+        && (val_type == REG_SZ || val_type == REG_EXPAND_SZ)
+    {
+        let mut buf = vec![0u8; byte_len as usize];
+        let rc2 = unsafe {
+            RegQueryValueExW(
+                hkey,
+                PCWSTR(name_w.as_ptr()),
+                None,
+                Some(&raw mut val_type),
+                Some(buf.as_mut_ptr()),
+                Some(&raw mut byte_len),
+            )
+        };
+        if rc2 == ERROR_SUCCESS {
+            let units: Vec<u16> = buf[..byte_len as usize]
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|c| u16::from_le_bytes(*c))
+                .collect();
+            let end = units.iter().position(|&c| c == 0).unwrap_or(units.len());
+            let s = String::from_utf16_lossy(&units[..end]).trim().to_owned();
+            (!s.is_empty()).then_some(s)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    result
+}
+
+#[cfg(not(windows))]
+fn read_hkcu_run_value() -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn write_hkcu_run_value(command: &str) -> Result<(), String> {
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
+        RegCreateKeyExW, RegSetValueExW,
+    };
+    use windows::core::PCWSTR;
+
+    let sub_w = crate::gpo::to_wide_null(RUN_STARTUP_SUBKEY);
+    let mut hkey = HKEY::default();
+    let rc = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_WRITE,
+            None,
+            &raw mut hkey,
+            None,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(format!("RegCreateKeyExW(HKCU\\...\\Run) failed: Win32 {}", rc.0));
+    }
+
+    let name_w = crate::gpo::to_wide_null(RUN_STARTUP_VALUE_NAME);
+    let val_w = crate::gpo::to_wide_null(command);
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2) };
+    let rc2 = unsafe {
+        RegSetValueExW(
+            hkey,
+            PCWSTR(name_w.as_ptr()),
+            Some(0),
+            REG_SZ,
+            Some(bytes),
+        )
+    };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if rc2 != ERROR_SUCCESS {
+        return Err(format!("RegSetValueExW(RdpCraftTray) failed: Win32 {}", rc2.0));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn delete_hkcu_run_value() -> Result<(), String> {
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    };
+    use windows::core::PCWSTR;
+
+    let sub_w = crate::gpo::to_wide_null(RUN_STARTUP_SUBKEY);
+    let mut hkey = HKEY::default();
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &raw mut hkey,
+        )
+    };
+    if rc == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    if rc != ERROR_SUCCESS {
+        return Err(format!("RegOpenKeyExW(HKCU\\...\\Run) failed: Win32 {}", rc.0));
+    }
+    let name_w = crate::gpo::to_wide_null(RUN_STARTUP_VALUE_NAME);
+    let rc2 = unsafe { RegDeleteValueW(hkey, PCWSTR(name_w.as_ptr())) };
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+    if rc2 == ERROR_SUCCESS || rc2 == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(format!("RegDeleteValueW(RdpCraftTray) failed: Win32 {}", rc2.0))
+    }
+}
+
 /// Launch the pure-Win32 tray watcher loop (blocks until user selects Quit).
 pub fn run_tray_watcher(debounce_ms: u32) -> Result<(), String> {
     #[cfg(windows)]
@@ -540,12 +877,9 @@ fn copy_wide_into(dest: &mut [u16], text: &str) {
 
 #[cfg(windows)]
 fn spawn_editor_detached(exe_path: &std::path::Path) {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
-    let _ = Command::new(exe_path)
-        .arg("new")
-        .creation_flags(CREATE_NO_WINDOW_FLAG)
-        .spawn();
+    let _ = crate::process::spawn_detached_no_inherit(
+        exe_path,
+        &[std::ffi::OsStr::new("new")],
+        true,
+    );
 }

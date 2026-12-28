@@ -99,6 +99,8 @@
   let updateInstalling = false;
   let shellMenuStatus = null;
   let shellMenuBusy = false;
+  let trayStatus = null;
+  let trayBusy = false;
   let pendingRequests = new Map();
   let nextReqId = 1;
 
@@ -387,7 +389,7 @@
     const openBtn = document.getElementById("btn-open-release");
     const recheckBtn = document.getElementById("btn-recheck-updates");
 
-    curEl.textContent = `v${(state && state.app_version) || "0.1.5"}`;
+    curEl.textContent = `v${(state && state.app_version) || "0.1.6"}`;
     recheckBtn.disabled = updateChecking || updateInstalling || disableUpdate;
     recheckBtn.textContent = updateChecking ? "Checking…" : "Check Now";
 
@@ -592,6 +594,88 @@
     } finally {
       shellMenuBusy = false;
       renderShellMenuModal();
+    }
+  }
+
+  function renderTrayModal() {
+    const pill = document.getElementById("tray-status-pill");
+    const runEl = document.getElementById("tray-running-val");
+    const autoEl = document.getElementById("tray-autostart-val");
+    const watchEl = document.getElementById("tray-watched-val");
+    const runBtn = document.getElementById("btn-tray-toggle-run");
+    const autoBtn = document.getElementById("btn-tray-toggle-autostart");
+
+    runBtn.disabled = trayBusy;
+    autoBtn.disabled = trayBusy;
+
+    if (!trayStatus) {
+      pill.textContent = trayBusy ? "Checking…" : "Not Checked";
+      pill.className = "pill pill-neutral";
+      runEl.textContent = "—";
+      autoEl.textContent = "—";
+      watchEl.textContent = "—";
+      return;
+    }
+
+    if (trayStatus.running) {
+      pill.textContent = "Running";
+      pill.className = "pill pill-ok";
+      runEl.textContent = "Running (Zero idle WebView2)";
+      runBtn.textContent = trayBusy ? "Stopping…" : "Stop Tray Watcher";
+      runBtn.className = "btn btn-secondary";
+    } else {
+      pill.textContent = "Stopped";
+      pill.className = "pill pill-neutral";
+      runEl.textContent = "Stopped";
+      runBtn.textContent = trayBusy ? "Starting…" : "Start Tray Watcher";
+      runBtn.className = "btn btn-primary";
+    }
+
+    const autoOn = Boolean(trayStatus.autostart_registered);
+    const locked = Boolean(trayStatus.gpo_locked);
+    autoEl.textContent = `${autoOn ? "Enabled" : "Disabled"}${locked ? " (GPO Locked)" : ""}`;
+    autoBtn.textContent = autoOn ? "Disable Start at Sign-In" : "Enable Start at Sign-In";
+    autoBtn.disabled = trayBusy || locked;
+
+    const dirs = Array.isArray(trayStatus.watched_directories) ? trayStatus.watched_directories : [];
+    watchEl.textContent = dirs.length > 0 ? `${dirs.length} folder${dirs.length === 1 ? "" : "s"}` : "Pinned files only";
+  }
+
+  async function refreshTrayStatus() {
+    trayBusy = true;
+    renderTrayModal();
+    try {
+      trayStatus = await callHost("tray_status", {});
+    } catch (err) {
+      document.getElementById("tray-status-msg").textContent = `Status check failed: ${err.message}`;
+    } finally {
+      trayBusy = false;
+      renderTrayModal();
+    }
+  }
+
+  async function runTrayAction(action, payload = {}) {
+    if (trayBusy) return;
+    trayBusy = true;
+    const msgEl = document.getElementById("tray-status-msg");
+    msgEl.textContent = "Applying tray setting…";
+    renderTrayModal();
+    try {
+      trayStatus = await callHost(action, payload);
+      if (action === "tray_start") msgEl.textContent = "Tray watcher started in the system tray.";
+      else if (action === "tray_stop") msgEl.textContent = "Tray watcher stopped cleanly.";
+      else if (action === "tray_set_autostart") {
+        msgEl.textContent = payload.enabled
+          ? "Enabled RdpCraft Tray Watcher at Windows sign-in (HKCU\\...\\Run)."
+          : "Disabled RdpCraft Tray Watcher at Windows sign-in.";
+      }
+      showToast(msgEl.textContent, "ok");
+    } catch (err) {
+      msgEl.textContent = `Failed: ${err.message}`;
+      showToast(err.message, "danger");
+    } finally {
+      trayBusy = false;
+      renderTrayModal();
     }
   }
 
@@ -1375,6 +1459,19 @@
     document.getElementById("btn-open-guide").addEventListener("click", () => {
       document.getElementById("guide-modal").classList.remove("hidden");
     });
+    document.getElementById("btn-open-tray").addEventListener("click", () => {
+      document.getElementById("tray-status-msg").textContent = "";
+      document.getElementById("tray-modal").classList.remove("hidden");
+      refreshTrayStatus();
+    });
+    document.getElementById("btn-tray-toggle-run").addEventListener("click", () => {
+      const running = Boolean(trayStatus && trayStatus.running);
+      runTrayAction(running ? "tray_stop" : "tray_start");
+    });
+    document.getElementById("btn-tray-toggle-autostart").addEventListener("click", () => {
+      const autoOn = Boolean(trayStatus && trayStatus.autostart_registered);
+      runTrayAction("tray_set_autostart", { enabled: !autoOn });
+    });
     document.getElementById("btn-open-shell-menu").addEventListener("click", () => {
       document.getElementById("shell-menu-status-msg").textContent = "";
       document.getElementById("shell-menu-modal").classList.remove("hidden");
@@ -1633,7 +1730,7 @@
   ];
 
   const MOCK_ORIGINAL_ENTRIES = [
-    { key: "full address", value_type: "s", value: "10.2.20.95:3389" },
+    { key: "full address", value_type: "s", value: "192.0.2.42:3389" },
     { key: "username", value_type: "s", value: "alice" },
     { key: "screen mode id", value_type: "i", value: "2" },
     { key: "use multimon", value_type: "i", value: "1" },
@@ -1751,16 +1848,28 @@
       }
       return {
         status: "up_to_date",
-        current_version: "0.1.5",
-        latest_version: "0.1.5",
+        current_version: "0.1.6",
+        latest_version: "0.1.6",
         update_available: false,
-        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.5",
+        release_url: "https://github.com/BlueBlock/rdp-craft/releases/tag/v0.1.6",
         self_update_supported: true,
         winget_command: "winget upgrade BlueBlock.RdpCraft",
         feed_url: "https://api.github.com/repos/BlueBlock/rdp-craft/releases/latest",
         is_custom_feed: false,
         from_cache: true,
       };
+    }
+    if (action === "tray_status") {
+      return { running: false, autostart_registered: false, gpo_locked: false, watched_directories: [] };
+    }
+    if (action === "tray_start") {
+      return { running: true, autostart_registered: Boolean(trayStatus?.autostart_registered), gpo_locked: false, watched_directories: [] };
+    }
+    if (action === "tray_stop") {
+      return { running: false, autostart_registered: Boolean(trayStatus?.autostart_registered), gpo_locked: false, watched_directories: [] };
+    }
+    if (action === "tray_set_autostart") {
+      return { running: Boolean(trayStatus?.running), autostart_registered: Boolean(payload?.enabled), gpo_locked: false, watched_directories: [] };
     }
     if (action === "shell_menu_status") {
       return {

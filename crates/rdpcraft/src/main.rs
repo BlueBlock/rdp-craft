@@ -31,7 +31,9 @@ use rdpcraft_win::shell_menu::{
     install_sparse_menu, shell_menu_status, uninstall_shell_menu,
 };
 use rdpcraft_win::sync::sync_watched_rdp_files;
-use rdpcraft_win::tray::run_tray_watcher;
+use rdpcraft_win::tray::{
+    run_tray_watcher, set_tray_autostart, start_tray_background, stop_tray_background, tray_status,
+};
 use rdpcraft_win::update::{check_for_updates, install_update};
 use rdpcraft_win::windows_rdp::{inspect_active_rdp_sessions, reanchor_sessions};
 use serde::Serialize;
@@ -127,11 +129,26 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Run the pure-Win32 system-tray watcher (`WM_DISPLAYCHANGE` + wake debounce, zero idle `WebView2`).
+    /// Run or manage the pure-Win32 system-tray watcher (`WM_DISPLAYCHANGE` + wake debounce, zero idle `WebView2`).
     Tray {
         /// Display settle debounce in milliseconds before auto-sync and snap-back.
         #[arg(long, default_value_t = 2000)]
         debounce_ms: u32,
+        /// Inspect whether the tray watcher is running and whether sign-in autostart is enabled.
+        #[arg(long)]
+        status: bool,
+        /// Start the tray watcher detached in the background.
+        #[arg(long)]
+        start: bool,
+        /// Gracefully stop the running tray watcher.
+        #[arg(long)]
+        stop: bool,
+        /// Configure per-user sign-in startup (`HKCU\...\Run\RdpCraftTray`): `on` or `off`.
+        #[arg(long, value_enum)]
+        autostart: Option<ToggleArg>,
+        /// Output structured JSON (for `--status`, `--start`, `--stop`, or `--autostart`).
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect live `mstsc.exe` (`TscShellContainerClass`) windows and check whether any drifted.
     Sessions {
@@ -202,6 +219,12 @@ enum ShellUninstallModeArg {
 enum ScopeArg {
     User,
     Machine,
+}
+
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum ToggleArg {
+    On,
+    Off,
 }
 
 impl From<ScopeArg> for MenuScope {
@@ -314,7 +337,14 @@ fn main() -> ExitCode {
             dry_run,
             json,
         }) => cmd_sync(&dirs, include_bound, dry_run, json),
-        Some(Commands::Tray { debounce_ms }) => cmd_tray(debounce_ms),
+        Some(Commands::Tray {
+            debounce_ms,
+            status,
+            start,
+            stop,
+            autostart,
+            json,
+        }) => cmd_tray(debounce_ms, status, start, stop, autostart, json),
         Some(Commands::Sessions { json }) => cmd_sessions(json),
         Some(Commands::Reanchor {
             multi_monitor,
@@ -746,11 +776,80 @@ fn cmd_sync(dirs: &[PathBuf], include_bound: bool, dry_run: bool, json: bool) ->
     }
 }
 
-fn cmd_tray(debounce_ms: u32) -> i32 {
-    match run_tray_watcher(debounce_ms) {
-        Ok(()) => 0,
+#[allow(clippy::fn_params_excessive_bools)]
+fn cmd_tray(
+    debounce_ms: u32,
+    status: bool,
+    start: bool,
+    stop: bool,
+    autostart: Option<ToggleArg>,
+    json: bool,
+) -> i32 {
+    if !status && !start && !stop && autostart.is_none() {
+        return match run_tray_watcher(debounce_ms) {
+            Ok(()) => 0,
+            Err(err) => {
+                eprintln!("error: {err}");
+                2
+            }
+        };
+    }
+
+    let result = if let Some(toggle) = autostart {
+        set_tray_autostart(matches!(toggle, ToggleArg::On))
+    } else if start {
+        start_tray_background()
+    } else if stop {
+        stop_tray_background()
+    } else {
+        Ok(tray_status())
+    };
+
+    match result {
+        Ok(st) => {
+            if json {
+                print_json(&st);
+            } else {
+                println!(
+                    "RdpCraft Tray Watcher: {}",
+                    if st.running { "running" } else { "stopped" }
+                );
+                println!(
+                    "  Start at Sign-In : {}{}",
+                    if st.autostart_registered {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    if st.gpo_locked {
+                        format!(
+                            " (GPO locked={})",
+                            st.gpo_enforced_value.unwrap_or(false)
+                        )
+                    } else {
+                        String::new()
+                    }
+                );
+                if let Some(cmd) = &st.autostart_command {
+                    println!("  Startup Command  : {cmd}");
+                }
+                println!(
+                    "  Watched Folders  : {}",
+                    if st.watched_directories.is_empty() {
+                        "(pinned files only)".to_owned()
+                    } else {
+                        st.watched_directories.join(", ")
+                    }
+                );
+            }
+            0
+        }
         Err(err) => {
-            eprintln!("error: {err}");
+            if json {
+                print_json(&serde_json::json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("error: {err}");
+            }
             2
         }
     }
