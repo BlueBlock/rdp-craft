@@ -32,8 +32,10 @@ jobs:
           toolchain: stable
           components: clippy
 
-      - name: Run workspace tests
-        run: cargo test --workspace --locked
+      - name: Build COM shell extension DLL and run workspace tests
+        run: |
+          cargo build -p rdpcraft-shell-ext --locked
+          cargo test --workspace --locked
 
       - name: Run Clippy (warnings denied)
         run: cargo clippy --workspace --all-targets -- -D warnings

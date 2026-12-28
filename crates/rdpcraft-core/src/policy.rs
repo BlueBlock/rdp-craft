@@ -287,14 +287,11 @@ impl BindingsStore {
         }
 
         if let Some(host) = host_hint.map(str::trim).filter(|s| !s.is_empty()) {
-            let file_name = rdp_path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_ascii_lowercase());
+            let file_name = extract_file_name_lower(&rdp_path.to_string_lossy());
             for (stored_key, binding) in &self.bindings {
-                let stored_name = Path::new(stored_key)
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase());
-                if stored_name == file_name
+                let stored_name = extract_file_name_lower(stored_key);
+                if file_name.is_some()
+                    && stored_name == file_name
                     && binding
                         .host_hint
                         .as_deref()
@@ -313,6 +310,13 @@ impl BindingsStore {
             source: PolicySource::Sidecar,
         })
     }
+}
+
+/// Extract a lowercase filename from either Windows (`\`) or POSIX (`/`) paths identically on all OSes.
+fn extract_file_name_lower(raw: &str) -> Option<String> {
+    let trimmed = raw.trim_end_matches(['\\', '/']);
+    let leaf = trimmed.rsplit(['\\', '/']).next()?;
+    (!leaf.is_empty()).then(|| leaf.to_ascii_lowercase())
 }
 
 #[cfg(test)]

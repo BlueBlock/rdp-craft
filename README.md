@@ -205,7 +205,8 @@ Tasks:
 Prerequisites: Rust (`>= 1.92`, MSVC toolchain), Windows 10/11 SDK (`makeappx.exe` / `signtool.exe` for MSIX), and WiX Toolset CLI (`dotnet tool install --global wix --version 7.0.0` for MSI).
 
 ```powershell
-# Run tests, Clippy, and strict rustdoc checks
+# Build COM shell extension DLL and run tests, Clippy, and strict rustdoc checks
+cargo build -p rdpcraft-shell-ext --locked
 cargo test --workspace --locked
 cargo clippy --workspace --all-targets -- -D warnings
 $env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps --locked

@@ -38,8 +38,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run workspace unit and COM integration tests
-        run: cargo test --workspace --locked
+      - name: Build COM shell extension DLL and run workspace tests
+        run: |
+          cargo build -p rdpcraft-shell-ext --locked
+          cargo test --workspace --locked
 
       - name: Run Clippy across workspace (warnings denied)
         run: cargo clippy --workspace --all-targets -- -D warnings

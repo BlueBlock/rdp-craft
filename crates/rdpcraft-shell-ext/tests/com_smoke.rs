@@ -43,7 +43,7 @@ fn com_dll_exposes_root_cascading_command_and_releases_cleanly() {
     let dll_path = locate_compiled_dll();
     assert!(
         dll_path.is_file(),
-        "expected compiled DLL at {}",
+        "expected compiled DLL at {} (run `cargo build -p rdpcraft-shell-ext` first)",
         dll_path.display()
     );
 

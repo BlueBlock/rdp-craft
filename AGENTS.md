@@ -27,7 +27,8 @@
 ## Build & Verify
 
 ```powershell
-cargo test --workspace
+cargo build -p rdpcraft-shell-ext --locked
+cargo test --workspace --locked
 cargo clippy --workspace --all-targets -- -D warnings
 $env:RUSTDOCFLAGS = "-D warnings"; cargo doc --workspace --no-deps
 ```
