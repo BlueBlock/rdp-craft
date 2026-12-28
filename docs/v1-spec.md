@@ -1,6 +1,6 @@
 # RdpCraft — V1 Specification
 
-> **Status:** Approved — Slice 1 in progress
+> **Status:** Approved — Slices 1–4 complete; Slice 5 remaining
 > **Repository:** `C:\source\rdp-craft` (`BlueBlock/rdp-craft`)
 > **License:** Dual `MIT OR Apache-2.0` (`LICENSE-MIT` + `LICENSE-APACHE`)
 > **Stack:** Rust workspace (`rdpcraft.exe`, `rdpcraft.com` console shim, `rdpcraft-shell-ext.dll`) + on-demand native Windows `WebView2` (`wry`, 100% bundled offline, zero CDNs)
@@ -71,14 +71,16 @@ flowchart LR
 ### First-Class CLI Surface
 All inspection/diagnostic/sync commands support `--json`, deterministic exit codes (`0` clean/ok, `1` warning/drift, `2` error/invalid), and `--dry-run` where mutating:
 - `rdpcraft displays [--json]` — live CCD/EDID identities, bounds, DPI, and exact `mstsc /l` indices
-- `rdpcraft inspect <file.rdp> [--json]` — parsed keys, RemoteApp mode, effective monitor binding, and signature/`signscope` status
-- `rdpcraft lint <file.rdp> [--json]` — linter & contiguity checks
+- `rdpcraft inspect <file.rdp> [--json] [--scrub] [--ai-prompt]` — parsed keys, RemoteApp mode, effective monitor binding, signature/`signscope` status, and scrubbed report/AI prompt
+- `rdpcraft lint <file.rdp> [--json] [--offline]` — linter & contiguity checks
 - `rdpcraft launch <file.rdp> [--dry-run] [--json]` — resolve pinned monitors → launch `mstsc.exe`
 - `rdpcraft edit <file.rdp>` / `rdpcraft new [path]` — open WebView2 editor (supports seeding from `Default.rdp` or corporate `DefaultTemplatePath`)
-- `rdpcraft sign <file.rdp> [--thumbprint <sha256>]` — sign/re-sign via `rdpsign.exe`
-- `rdpcraft sync [--dir <path>] [--dry-run] [--json]` — headless watched-folder `.rdp` sync
-- `rdpcraft tray` — run pure-Win32 tray watcher
-- `rdpcraft shell-menu <install|uninstall|status> [--mode msix|sparse|classic] [--cert-thumbprint ...|--self-sign|--dev-mode]`
+- `rdpcraft sign <file.rdp> [--thumbprint <sha256>] [--dry-run]` — sign/re-sign via `rdpsign.exe`
+- `rdpcraft sync [--dir <path>] [--include-bound] [--dry-run] [--json]` — headless watched-folder `.rdp` sync
+- `rdpcraft tray [--debounce-ms <ms>]` — run pure-Win32 tray watcher
+- `rdpcraft sessions [--json]` — inspect active `mstsc.exe` (`TscShellContainerClass`) windows and drift status
+- `rdpcraft reanchor [--multi-monitor] [--dry-run] [--json]` — snap drifted single-monitor RDP windows back or seamlessly reconnect multi-monitor sessions
+- `rdpcraft shell-menu <install|uninstall|status> [--mode sparse|classic] [--cert-thumbprint ...|--self-sign|--dev-mode]`
 - `rdpcraft policy [--json]` — show effective `HKLM`/`HKCU` GPO policies and source precedence
 - `rdpcraft doctor [--json]` — Intune/helpdesk health probe (shell-ext registration, WebView2 runtime, cert store check, GPO validity)
 
@@ -163,11 +165,11 @@ All three distribution modes ship **the exact same Rust binaries** and build wit
 
 ## 7. Phased V1 Implementation Slices (Verification-First)
 
-1. **Slice 1 — Core, Win32 Display Engine & CLI POC:** `rdpcraft-core` + `rdpcraft-win` + `rdpcraft.exe` + `rdpcraft.com` shim implementing `displays`, `inspect`, `lint`, `policy`, and `doctor` (all with `--json`), verified directly against live `mstsc /l` output on this machine plus comprehensive unit tests (UTF-16/UTF-8 round-trip, contiguity, EDID matching, linter, redactor/breakout, policy precedence).
-2. **Slice 2 — Win11 Top-Level Context Menu POC:** `rdpcraft-shell-ext.dll` (`IExplorerCommand` + `IEnumExplorerCommand`) + `AppxManifest.xml` + `rdpcraft shell-menu` BYOC/self-sign/DevMode registration verified live on `.rdp` files in Windows 11 Explorer.
-3. **Slice 3 — Polished Offline WebView2 Editor & `launch`/`sign`:** On-demand `wry` WebView2 UI (bundled 100% offline, zero CDNs, `Segoe UI Variable`, Dark/Light + Mica, proportional SVG monitor canvas, **Identify Monitors** flash, **New/Clone**, drive-letter picker, RemoteApp section, live raw `.rdp` diff preview, signature status, optional `rdpsign.exe`, scoped scrubbed `Copy AI Prompt`) + automated Web UI verification (clipboard redaction, delimiter breakout, WCAG AA contrast in Dark & Light modes, offline HTML screenshot gallery).
-4. **Slice 4 — Tray Watcher & Re-Anchor:** Pure-Win32 tray resident (`WM_DISPLAYCHANGE` + wake debounce) + watched-folder auto-sync + live single-monitor snap-back (`RAIL_WINDOW`-safe) + 1-click multi-monitor re-anchor + optional Windows Application Event Log audit events.
-5. **Slice 5 — Packaging, GPO ADMX & CI:** WiX `.msi` (silent `msiexec /qn`), full/sparse `.msix` templates, `RdpCraft.admx`/`.adml`, GitHub Actions CI + SHA-256 checksums, collapsible README agent-setup prompt, `AGENTS.md`, and `SECURITY.md` ownership stewardship.
+- [x] **Slice 1 — Core, Win32 Display Engine & CLI POC (`35bc909`):** `rdpcraft-core` + `rdpcraft-win` + `rdpcraft.exe` + `rdpcraft.com` shim implementing `displays`, `inspect`, `lint`, `policy`, and `doctor` (all with `--json`), verified directly against live `mstsc /l` output on this machine plus comprehensive unit tests (UTF-16/UTF-8 round-trip, contiguity, EDID matching, linter, redactor/breakout, policy precedence).
+- [x] **Slice 2 — Win11 Top-Level Context Menu POC (`90ad2df`):** `rdpcraft_shell_ext.dll` (`IExplorerCommand` + `IEnumExplorerCommand`) + `AppxManifest.xml` + `rdpcraft shell-menu` BYOC/self-sign/DevMode registration verified live on `.rdp` files in Windows 11 Explorer and via COM ABI smoke tests.
+- [x] **Slice 3 — Polished Offline WebView2 Editor & `launch`/`sign` (`d0afb3e`):** On-demand `wry` WebView2 UI (bundled 100% offline, zero CDNs, `Segoe UI Variable`, Dark/Light + Mica, proportional SVG monitor canvas, **Identify Monitors** flash, **New/Clone**, drive-letter picker, RemoteApp section, live raw `.rdp` diff preview, signature status, optional `rdpsign.exe`, scoped scrubbed `Copy AI Prompt`) + automated Playwright Web UI verification (14/14 checks: clipboard redaction, delimiter breakout, WCAG AA contrast in Dark & Light modes, offline HTML screenshot gallery).
+- [x] **Slice 4 — Tray Watcher & Re-Anchor (`b76206b`):** Pure-Win32 tray resident (`WM_DISPLAYCHANGE` + wake debounce) + watched-folder auto-sync + live single-monitor snap-back (`RAIL_WINDOW`-safe) + 1-click multi-monitor re-anchor + `sessions`/`reanchor` CLI + optional Windows Application Event Log & local JSONL audit events.
+- [ ] **Slice 5 — Packaging, GPO ADMX & CI:** WiX `.msi` (silent `msiexec /qn`), full/sparse `.msix` templates, `RdpCraft.admx`/`.adml`, GitHub Actions CI + CodeQL Rust + SHA-256 checksums/attestations, collapsible README agent-setup prompt, and final `v0.1.0` readiness.
 
 ---
 
