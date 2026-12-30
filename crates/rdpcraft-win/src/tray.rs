@@ -44,11 +44,7 @@ pub fn tray_status() -> TrayStatus {
     let blocked_by_gpo = eff.disable_live_window_move.value;
     let move_hotkeys_enabled = !blocked_by_gpo && loaded.user.move_hotkeys_enabled.unwrap_or(true);
     let running = is_tray_running();
-    let move_hotkeys_registered = if running {
-        query_tray_hotkeys_mask() == 0b11
-    } else {
-        false
-    };
+    let move_hotkeys_registered = running && query_tray_hotkeys_mask() == 0b11;
     TrayStatus {
         running,
         autostart_registered: autostart_command.is_some(),
