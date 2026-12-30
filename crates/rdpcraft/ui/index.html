@@ -53,6 +53,7 @@
         </div>
 
         <div class="action-bar">
+          <button id="btn-sessions" class="btn btn-ghost" type="button" title="View and move open mstsc.exe RDP sessions across monitors (Ctrl+Shift+S)">Sessions<span id="sessions-count-badge" class="btn-count hidden">0</span></button>
           <button id="btn-connections" class="btn btn-ghost" type="button" title="Switch between recent, pinned, and watched .rdp connections (Ctrl+Shift+O)">Connections</button>
           <button id="btn-new" class="btn btn-ghost" type="button" title="Create new .rdp file (or clone Default.rdp)">New</button>
           <button id="btn-open" class="btn btn-ghost" type="button" title="Open an existing .rdp file">Open</button>
@@ -228,7 +229,7 @@
         <span id="host-mode-note" class="muted-note"></span>
       </div>
       <div class="footer-right">
-        <button id="btn-open-tray" class="btn btn-link" type="button">Tray Watcher</button>
+        <button id="btn-open-tray" class="btn btn-link" type="button">Tray Watcher<span id="tray-status-dot" class="footer-dot hidden" aria-hidden="true"></span></button>
         <button id="btn-open-shell-menu" class="btn btn-link" type="button">Win11 Menu<span id="shell-menu-dot" class="footer-dot hidden" aria-hidden="true"></span></button>
         <button id="btn-check-updates" class="btn btn-link" type="button">Check for Updates</button>
         <button id="btn-open-policy" class="btn btn-link" type="button">Effective Policy</button>
@@ -253,7 +254,7 @@
       <div class="update-summary-grid">
         <div class="update-stat">
           <span class="summary-label">Installed Version</span>
-          <strong id="update-current-ver">v0.1.10</strong>
+          <strong id="update-current-ver">v0.1.11</strong>
         </div>
         <div class="update-stat">
           <span class="summary-label">Latest Available</span>
@@ -362,6 +363,35 @@
       <div class="update-modal-actions">
         <button id="btn-enable-win11-menu" class="btn btn-primary" type="button">Enable Win11 Top-Level Menu</button>
         <button id="btn-remove-win11-menu" class="btn btn-secondary hidden" type="button">Remove Win11 Menu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Live Open RDP Sessions Modal (Inspect & Move Active mstsc.exe Windows) -->
+  <div id="sessions-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="sessions-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="drawer-title-wrap">
+          <h3 id="sessions-modal-title">Live RDP Sessions</h3>
+          <span id="sessions-count-pill" class="pill pill-neutral">0 open</span>
+        </div>
+        <div class="drawer-actions">
+          <button id="btn-sessions-refresh" class="btn btn-secondary" type="button">Refresh</button>
+          <button class="btn btn-ghost modal-close" data-close="sessions-modal" type="button">Close <kbd>Esc</kbd></button>
+        </div>
+      </div>
+
+      <p class="muted-note">Move any open <code>mstsc.exe</code> window directly to another physical monitor. Standard single-monitor sessions move live with zero disconnect; <code>use multimon:i:1</code> sessions use a ~1s seamless reconnect (keeping all remote apps open and your original <code>.rdp</code> file untouched).</p>
+
+      <div id="sessions-gpo-banner" class="alert-banner hidden">Live window moving is disabled by Group Policy (<code>DisableLiveWindowMove=1</code>).</div>
+
+      <div id="sessions-list" class="conn-list"></div>
+
+      <div id="sessions-status-msg" class="copy-status" role="status" aria-live="polite"></div>
+
+      <div class="update-modal-actions">
+        <button id="btn-sessions-open-tray" class="btn btn-ghost hidden" type="button">Start Tray Icon &amp; Hotkeys…</button>
+        <button id="btn-sessions-reanchor" class="btn btn-secondary hidden" type="button">Re-anchor Drifted Sessions</button>
       </div>
     </div>
   </div>

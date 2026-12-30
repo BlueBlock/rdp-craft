@@ -183,8 +183,11 @@ enum Commands {
         /// Only act if an `mstsc.exe` window is currently in the foreground.
         #[arg(long)]
         active_only: bool,
-        /// Allow seamless single-monitor reconnect via temp `.rdp` copy if the session spans multiple monitors.
+        /// Disable automatic seamless reconnect fallback when moving `use multimon:i:1` sessions.
         #[arg(long)]
+        no_reconnect: bool,
+        /// Kept for backwards compatibility (seamless reconnect is now enabled by default).
+        #[arg(long, hide = true)]
         reconnect: bool,
         /// Preview which session and monitor would be targeted without moving any window.
         #[arg(long)]
@@ -391,6 +394,7 @@ fn main() -> ExitCode {
             hwnd,
             title_match,
             active_only,
+            no_reconnect,
             reconnect,
             dry_run,
             json,
@@ -401,7 +405,7 @@ fn main() -> ExitCode {
             hwnd.as_deref(),
             title_match,
             active_only,
-            reconnect,
+            !no_reconnect || reconnect,
             dry_run,
             json,
         ),
@@ -949,6 +953,8 @@ fn cmd_sessions(json: bool) -> i32 {
                 for s in &sessions {
                     let mode_tag = if s.is_multi_monitor_span {
                         "MULTI-SPAN"
+                    } else if s.is_multimon_mode {
+                        "FULLSCREEN/MULTIMON"
                     } else if s.is_fullscreen {
                         "FULLSCREEN"
                     } else {

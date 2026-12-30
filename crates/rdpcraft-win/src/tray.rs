@@ -708,7 +708,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         hwnd,
                         crate::windows_rdp::SessionSelector::default(),
                         rdpcraft_core::display::MoveTarget::Prev,
-                        false,
+                        true,
                         true,
                     );
                 } else if id == HOTKEY_MOVE_NEXT {
@@ -716,7 +716,7 @@ unsafe extern "system" fn tray_wnd_proc(
                         hwnd,
                         crate::windows_rdp::SessionSelector::default(),
                         rdpcraft_core::display::MoveTarget::Next,
-                        false,
+                        true,
                         true,
                     );
                 }
@@ -1098,6 +1098,8 @@ fn append_single_session_move_submenu(
         .trim();
     let mode_tag = if s.is_multi_monitor_span {
         "Multi-Monitor"
+    } else if s.is_multimon_mode {
+        "Fullscreen • MultiMon"
     } else if s.is_fullscreen {
         "Fullscreen"
     } else {
@@ -1109,9 +1111,9 @@ fn append_single_session_move_submenu(
         actions.push(TrayMoveAction {
             hwnd: s.hwnd,
             target: rdpcraft_core::display::MoveTarget::Next,
-            allow_reconnect: s.is_multi_monitor_span,
+            allow_reconnect: true,
         });
-        let next_label = to_wide_null(if s.is_multi_monitor_span {
+        let next_label = to_wide_null(if s.is_multimon_mode {
             "Move to Next Monitor (Seamless Reconnect)"
         } else {
             "Move to Next Monitor"
@@ -1153,7 +1155,7 @@ fn append_single_session_move_submenu(
             actions.push(TrayMoveAction {
                 hwnd: s.hwnd,
                 target: rdpcraft_core::display::MoveTarget::MonitorId(d.mstsc_id),
-                allow_reconnect: s.is_multi_monitor_span,
+                allow_reconnect: true,
             });
             unsafe {
                 let _ = AppendMenuW(sess_sub, MF_STRING, cmd_id, PCWSTR(wide.as_ptr()));

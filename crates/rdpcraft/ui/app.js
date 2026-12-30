@@ -103,6 +103,10 @@
   let trayBusy = false;
   let connectionsList = [];
   let connFilter = "all";
+  let liveSessions = [];
+  let liveSessionDisplays = [];
+  let liveSessionsBlockedByGpo = false;
+  let sessionsBusy = false;
   let connQuery = "";
   let pendingRequests = new Map();
   let nextReqId = 1;
@@ -686,17 +690,36 @@
 
     const dirs = Array.isArray(trayStatus.watched_directories) ? trayStatus.watched_directories : [];
     watchEl.textContent = dirs.length > 0 ? `${dirs.length} folder${dirs.length === 1 ? "" : "s"}` : "Pinned files only";
+
+    const footerBtn = document.getElementById("btn-open-tray");
+    const footerDot = document.getElementById("tray-status-dot");
+    if (footerDot && footerBtn) {
+      footerDot.classList.remove("hidden", "ok", "hint");
+      if (trayStatus.running) {
+        footerDot.classList.add("ok");
+        footerBtn.title = hkOn && hkReg
+          ? "Tray Watcher is running (move hotkeys Ctrl+Alt+Shift+←/→ active)"
+          : "Tray Watcher is running in the system tray";
+      } else {
+        footerDot.classList.add("hint");
+        footerBtn.title = "Tray Watcher is stopped — click to enable system tray icon, right-click monitor mover & hotkeys";
+      }
+    }
   }
 
-  async function refreshTrayStatus() {
-    trayBusy = true;
-    renderTrayModal();
+  async function refreshTrayStatus(silent = false) {
+    if (!silent) {
+      trayBusy = true;
+      renderTrayModal();
+    }
     try {
       trayStatus = await callHost("tray_status", {});
     } catch (err) {
-      document.getElementById("tray-status-msg").textContent = `Status check failed: ${err.message}`;
+      if (!silent) {
+        document.getElementById("tray-status-msg").textContent = `Status check failed: ${err.message}`;
+      }
     } finally {
-      trayBusy = false;
+      if (!silent) trayBusy = false;
       renderTrayModal();
     }
   }
@@ -1652,6 +1675,243 @@
     }
   }
 
+  function updateSessionsCountBadge() {
+    const badge = document.getElementById("sessions-count-badge");
+    const pill = document.getElementById("sessions-count-pill");
+    const n = liveSessions.length;
+    if (badge) {
+      badge.textContent = String(n);
+      badge.classList.toggle("hidden", n === 0);
+    }
+    if (pill) {
+      pill.textContent = `${n} open`;
+      pill.className = n > 0 ? "pill pill-info" : "pill pill-neutral";
+    }
+  }
+
+  function applySessionsSnapshot(snap) {
+    if (!snap) return;
+    liveSessions = Array.isArray(snap.sessions) ? snap.sessions : [];
+    liveSessionDisplays = Array.isArray(snap.displays) ? snap.displays : (state && state.displays) || [];
+    liveSessionsBlockedByGpo = Boolean(snap.blocked_by_gpo);
+    updateSessionsCountBadge();
+  }
+
+  function shortRdpWindowTitle(title) {
+    const suffix = " - Remote Desktop Connection";
+    const t = String(title || "RDP Session").trim();
+    return t.endsWith(suffix) ? t.slice(0, -suffix.length).trim() || t : t;
+  }
+
+  function renderSessionsModal() {
+    updateSessionsCountBadge();
+    const listEl = document.getElementById("sessions-list");
+    const gpoEl = document.getElementById("sessions-gpo-banner");
+    const reanchorBtn = document.getElementById("btn-sessions-reanchor");
+    const trayHintBtn = document.getElementById("btn-sessions-open-tray");
+    const refreshBtn = document.getElementById("btn-sessions-refresh");
+    if (!listEl) return;
+
+    gpoEl.classList.toggle("hidden", !liveSessionsBlockedByGpo);
+    refreshBtn.disabled = sessionsBusy;
+    const anyDrifted = liveSessions.some((s) => s.is_drifted);
+    reanchorBtn.classList.toggle("hidden", !anyDrifted || liveSessionsBlockedByGpo);
+    reanchorBtn.disabled = sessionsBusy;
+    trayHintBtn.classList.toggle("hidden", Boolean(trayStatus && trayStatus.running));
+
+    while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
+
+    if (liveSessions.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "muted-note";
+      empty.textContent = "No active full-desktop mstsc.exe RDP windows detected. Launch any .rdp connection and click Refresh.";
+      listEl.appendChild(empty);
+      return;
+    }
+
+    const displays = liveSessionDisplays.length > 0 ? liveSessionDisplays : (state && state.displays) || [];
+    const displayMap = new Map(displays.map((d, idx) => [d.mstsc_id, { d, pos: idx + 1 }]));
+
+    for (const s of liveSessions) {
+      const row = document.createElement("div");
+      row.className = "conn-row session-row";
+
+      const top = document.createElement("div");
+      top.className = "session-top";
+
+      const meta = document.createElement("div");
+      meta.className = "conn-meta";
+
+      const title = document.createElement("div");
+      title.className = "conn-title";
+      const nameSpan = document.createElement("span");
+      nameSpan.textContent = shortRdpWindowTitle(s.title);
+      title.appendChild(nameSpan);
+
+      const modeTag = document.createElement("span");
+      if (s.is_multi_monitor_span) {
+        modeTag.className = "pill pill-info";
+        modeTag.textContent = "Multi-Span";
+      } else if (s.is_multimon_mode) {
+        modeTag.className = "pill pill-info";
+        modeTag.textContent = "Fullscreen · MultiMon";
+      } else if (s.is_fullscreen) {
+        modeTag.className = "pill pill-ok";
+        modeTag.textContent = "Fullscreen";
+      } else {
+        modeTag.className = "pill pill-neutral";
+        modeTag.textContent = s.show_state === "maximized" ? "Maximized" : "Windowed";
+      }
+      title.appendChild(modeTag);
+
+      if (s.is_drifted) {
+        const dTag = document.createElement("span");
+        dTag.className = "pill pill-warn";
+        dTag.textContent = "Drifted";
+        title.appendChild(dTag);
+      }
+      if (s.is_elevated) {
+        const eTag = document.createElement("span");
+        eTag.className = "pill pill-warn";
+        eTag.textContent = "Elevated";
+        title.appendChild(eTag);
+      }
+
+      const sub = document.createElement("div");
+      sub.className = "conn-path";
+      const curLabels = (s.current_mstsc_ids || []).map((id) => {
+        const entry = displayMap.get(id);
+        return entry
+          ? `Monitor ${entry.pos}: ${entry.d.friendly_name} (${entry.d.bounds.right - entry.d.bounds.left}×${entry.d.bounds.bottom - entry.d.bounds.top})`
+          : `Display ID ${id}`;
+      });
+      const rdpSrc = s.launched_rdp_path || s.matched_rdp_path;
+      const rdpBase = rdpSrc ? rdpSrc.split(/[\\/]/).pop() : null;
+      sub.textContent = [
+        curLabels.length > 0 ? `On ${curLabels.join(" + ")}` : "Monitor unknown",
+        rdpBase ? `File: ${rdpBase}` : null,
+      ].filter(Boolean).join("  ·  ");
+
+      meta.appendChild(title);
+      meta.appendChild(sub);
+      top.appendChild(meta);
+      row.appendChild(top);
+
+      const moveBar = document.createElement("div");
+      moveBar.className = "session-move-bar";
+
+      if (displays.length < 2) {
+        const hint = document.createElement("span");
+        hint.className = "muted-note";
+        hint.textContent = "Connect 2+ displays to move sessions between monitors.";
+        moveBar.appendChild(hint);
+      } else {
+        displays.forEach((d, idx) => {
+          const isCurrent =
+            !s.is_multi_monitor_span &&
+            Array.isArray(s.current_mstsc_ids) &&
+            s.current_mstsc_ids.length === 1 &&
+            s.current_mstsc_ids[0] === d.mstsc_id;
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `btn btn-secondary session-mon-btn${isCurrent ? " current" : ""}`;
+          const res = `${d.bounds.right - d.bounds.left}×${d.bounds.bottom - d.bounds.top}`;
+          btn.textContent = isCurrent
+            ? `Monitor ${idx + 1} (Current)`
+            : `Move → Monitor ${idx + 1}`;
+          btn.title = `${d.friendly_name} (${res}, mstsc_id=${d.mstsc_id})`;
+          btn.disabled = sessionsBusy || liveSessionsBlockedByGpo || isCurrent;
+          btn.addEventListener("click", () => runMoveSession(s.hwnd, d.mstsc_id, idx + 1));
+          moveBar.appendChild(btn);
+        });
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.className = "btn btn-primary session-mon-btn";
+        nextBtn.textContent = "Next Monitor →";
+        nextBtn.disabled = sessionsBusy || liveSessionsBlockedByGpo;
+        nextBtn.addEventListener("click", () => runMoveSession(s.hwnd, "next", null));
+        moveBar.appendChild(nextBtn);
+      }
+
+      row.appendChild(moveBar);
+      listEl.appendChild(row);
+    }
+  }
+
+  async function refreshLiveSessions(silent = false) {
+    if (!silent) {
+      sessionsBusy = true;
+      renderSessionsModal();
+    }
+    try {
+      const snap = await callHost("list_sessions", {});
+      applySessionsSnapshot(snap);
+    } catch (err) {
+      if (!silent) {
+        document.getElementById("sessions-status-msg").textContent = `Refresh failed: ${err.message}`;
+      }
+    } finally {
+      if (!silent) {
+        sessionsBusy = false;
+        renderSessionsModal();
+      }
+    }
+  }
+
+  async function runMoveSession(hwnd, target, monitorNum) {
+    if (sessionsBusy) return;
+    sessionsBusy = true;
+    const msgEl = document.getElementById("sessions-status-msg");
+    msgEl.textContent = monitorNum
+      ? `Moving RDP session to Monitor ${monitorNum}…`
+      : "Moving RDP session to next monitor…";
+    renderSessionsModal();
+    try {
+      const resp = await callHost("move_session", { hwnd, target, allow_reconnect: true });
+      if (resp && resp.snapshot) applySessionsSnapshot(resp.snapshot);
+      const detail = (resp && resp.result && resp.result.detail) || "Session moved.";
+      msgEl.textContent = detail;
+      showToast(detail, "ok");
+      // Re-poll briefly afterward so seamless reconnects show their updated monitor live.
+      setTimeout(() => refreshLiveSessions(true).then(() => {
+        if (!document.getElementById("sessions-modal").classList.contains("hidden")) {
+          renderSessionsModal();
+        }
+      }), 1400);
+    } catch (err) {
+      msgEl.textContent = `Move failed: ${err.message}`;
+      showToast(err.message, "danger");
+    } finally {
+      sessionsBusy = false;
+      renderSessionsModal();
+    }
+  }
+
+  async function runReanchorSessions() {
+    if (sessionsBusy) return;
+    sessionsBusy = true;
+    const msgEl = document.getElementById("sessions-status-msg");
+    msgEl.textContent = "Re-anchoring drifted RDP sessions…";
+    renderSessionsModal();
+    try {
+      const resp = await callHost("reanchor_sessions", { multi_monitor: true });
+      if (resp && resp.snapshot) applySessionsSnapshot(resp.snapshot);
+      const rep = resp && resp.report;
+      const summary = rep
+        ? `Snapped ${rep.moved_single_monitor} and re-anchored ${rep.reanchored_multi_monitor} session(s).`
+        : "Re-anchor complete.";
+      msgEl.textContent = summary;
+      showToast(summary, "ok");
+    } catch (err) {
+      msgEl.textContent = `Re-anchor failed: ${err.message}`;
+      showToast(err.message, "danger");
+    } finally {
+      sessionsBusy = false;
+      renderSessionsModal();
+    }
+  }
+
   function wireEvents() {
     document.getElementById("key-search").addEventListener("input", (e) => {
       searchQuery = e.target.value;
@@ -1764,6 +2024,23 @@
       } catch (err) {
         showToast(err.message, "danger");
       }
+    });
+
+    document.getElementById("btn-sessions").addEventListener("click", () => {
+      document.getElementById("sessions-status-msg").textContent = "";
+      document.getElementById("sessions-modal").classList.remove("hidden");
+      refreshLiveSessions(false);
+    });
+    document.getElementById("btn-sessions-refresh").addEventListener("click", () => {
+      document.getElementById("sessions-status-msg").textContent = "";
+      refreshLiveSessions(false);
+    });
+    document.getElementById("btn-sessions-reanchor").addEventListener("click", () => {
+      runReanchorSessions();
+    });
+    document.getElementById("btn-sessions-open-tray").addEventListener("click", () => {
+      document.getElementById("sessions-modal").classList.add("hidden");
+      document.getElementById("btn-open-tray").click();
     });
 
     document.getElementById("btn-connections").addEventListener("click", () => {
@@ -1889,6 +2166,9 @@
       } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "o") {
         e.preventDefault();
         document.getElementById("btn-connections").click();
+      } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        document.getElementById("btn-sessions").click();
       } else if (e.ctrlKey && e.key.toLowerCase() === "d") {
         e.preventDefault();
         toggleDrawer("diff-drawer");
@@ -2162,6 +2442,35 @@
         watched_directories: [],
       };
     }
+    if (action === "list_sessions") {
+      return {
+        sessions: [
+          {
+            hwnd: 1001,
+            pid: 4242,
+            title: "prod-jump01 - Remote Desktop Connection",
+            show_state: "normal",
+            is_fullscreen: true,
+            is_foreground: false,
+            is_multi_monitor_span: false,
+            is_multimon_mode: true,
+            is_elevated: false,
+            current_mstsc_ids: [1],
+            launched_rdp_path: "C:\\Users\\demo\\Desktop\\prod-jump01.rdp",
+            matched_rdp_path: null,
+            is_drifted: false,
+          },
+        ],
+        displays: state ? state.displays : [],
+        blocked_by_gpo: false,
+      };
+    }
+    if (action === "move_session") {
+      return {
+        result: { action: "reconnected_single", detail: "Moving prod-jump01.rdp to Monitor 1 via seamless reconnect." },
+        snapshot: { sessions: [], displays: state ? state.displays : [], blocked_by_gpo: false },
+      };
+    }
     if (action === "list_connections") {
       return [
         {
@@ -2266,8 +2575,14 @@
       runUpdateCheck(false);
     }
 
-    // Quietly check Win11 top-level shell menu status for the subtle footer indicator
+    // Quietly check Win11 top-level shell menu, tray watcher, and active RDP session count
     refreshShellMenuStatus(true);
+    refreshTrayStatus(true);
+    refreshLiveSessions(true);
+    window.addEventListener("focus", () => {
+      refreshLiveSessions(true);
+      refreshTrayStatus(true);
+    });
   }
 
   boot().catch((err) => {

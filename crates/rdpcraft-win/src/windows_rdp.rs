@@ -42,7 +42,14 @@ pub struct ActiveRdpSession {
     pub is_fullscreen: bool,
     pub is_foreground: bool,
     pub is_multi_monitor_span: bool,
+    /// True when the session runs in `mstsc.exe` `use multimon:i:1` mode (even on a single
+    /// `selectedmonitors` display), which locks window movement in-place and uses seamless reconnect.
+    pub is_multimon_mode: bool,
+    /// True when the `mstsc.exe` process is running elevated (Administrator).
+    pub is_elevated: bool,
     pub current_mstsc_ids: Vec<u32>,
+    /// `.rdp` file path extracted from the live `mstsc.exe` command line (when launched from a file).
+    pub launched_rdp_path: Option<String>,
     pub matched_rdp_path: Option<String>,
     pub target_mstsc_ids: Vec<u32>,
     pub is_multi_monitor_target: bool,
@@ -137,6 +144,13 @@ pub fn inspect_active_rdp_sessions() -> Result<Vec<ActiveRdpSession>, String> {
                 (None, Vec::new(), is_multi_span, false)
             };
 
+        let launched_rdp_path = query_process_rdp_path(w.pid);
+        let is_elevated = is_process_elevated(w.pid).unwrap_or(false);
+        let rdp_file_multimon = launched_rdp_path
+            .as_deref()
+            .is_some_and(rdp_file_uses_multimon);
+        let is_multimon_mode = is_multi_span || (is_fullscreen && rdp_file_multimon);
+
         sessions.push(ActiveRdpSession {
             hwnd: w.hwnd,
             pid: w.pid,
@@ -146,7 +160,10 @@ pub fn inspect_active_rdp_sessions() -> Result<Vec<ActiveRdpSession>, String> {
             is_fullscreen,
             is_foreground: w.is_foreground,
             is_multi_monitor_span: is_multi_span,
+            is_multimon_mode,
+            is_elevated,
             current_mstsc_ids: current_ids,
+            launched_rdp_path,
             matched_rdp_path: matched_path,
             target_mstsc_ids: target_ids,
             is_multi_monitor_target: is_multi_target,
@@ -201,8 +218,15 @@ pub fn move_active_session(
         });
     }
 
-    if session.is_multi_monitor_span {
-        return move_multi_monitor_span_session(session, target_display, &policy, options);
+    if session.is_multimon_mode {
+        return reconnect_session_to_display(session, target_display, &policy, options);
+    }
+
+    if session.is_elevated && !is_current_process_elevated() {
+        return Err(
+            "Cannot move this mstsc.exe window in-place because it is running elevated (as Administrator) while RdpCraft is not."
+                .to_owned(),
+        );
     }
 
     if options.dry_run {
@@ -216,7 +240,10 @@ pub fn move_active_session(
         return Ok(MoveSessionResult {
             hwnd: session.hwnd,
             title: session.title.clone(),
-            rdp_path: session.matched_rdp_path.clone(),
+            rdp_path: session
+                .launched_rdp_path
+                .clone()
+                .or_else(|| session.matched_rdp_path.clone()),
             was_fullscreen: session.is_fullscreen,
             is_fullscreen_after: session.is_fullscreen,
             from_mstsc_ids: session.current_mstsc_ids.clone(),
@@ -241,6 +268,12 @@ pub fn move_active_session(
         session.is_fullscreen,
         session.show_state,
     );
+    if matches!(outcome, MoveWindowOutcome::Failed(_))
+        && options.allow_reconnect
+        && (session.launched_rdp_path.is_some() || session.matched_rdp_path.is_some())
+    {
+        return reconnect_session_to_display(session, target_display, &policy, options);
+    }
     finish_single_session_move(session, target_display, &policy, outcome)
 }
 
@@ -329,17 +362,22 @@ fn finish_single_session_move(
     }
 }
 
-fn move_multi_monitor_span_session(
+fn reconnect_session_to_display(
     session: &ActiveRdpSession,
     target_display: &DisplayInfo,
     policy: &EffectivePolicy,
     options: MoveSessionOptions,
 ) -> Result<MoveSessionResult, String> {
+    let source_rdp_path = session
+        .launched_rdp_path
+        .as_deref()
+        .or(session.matched_rdp_path.as_deref());
+
     if !options.allow_reconnect {
         return Ok(MoveSessionResult {
             hwnd: session.hwnd,
             title: session.title.clone(),
-            rdp_path: session.matched_rdp_path.clone(),
+            rdp_path: source_rdp_path.map(ToOwned::to_owned),
             was_fullscreen: true,
             is_fullscreen_after: true,
             from_mstsc_ids: session.current_mstsc_ids.clone(),
@@ -347,29 +385,29 @@ fn move_multi_monitor_span_session(
             to_display_name: target_display.friendly_name.clone(),
             action: "requires_reconnect".to_owned(),
             detail: format!(
-                "Session is spanning multiple monitors ({:?}); mstsc.exe locks multi-monitor spans at connect time. Re-run with `--reconnect` to seamlessly take over on mstsc_id={} ({}) without closing remote apps.",
+                "mstsc.exe locks `use multimon:i:1` sessions to their launch monitor(s) ({:?}). Re-run without `--no-reconnect` to seamlessly move to mstsc_id={} ({}) without closing remote apps.",
                 session.current_mstsc_ids, target_display.mstsc_id, target_display.friendly_name
             ),
             dry_run: options.dry_run,
         });
     }
 
-    let Some(rdp_path) = session.matched_rdp_path.as_deref() else {
+    let Some(rdp_path) = source_rdp_path else {
         return Err(
-            "Cannot reconnect multi-monitor span: no saved .rdp file binding matches this window title."
+            "This session is running in mstsc multi-monitor mode (`use multimon:i:1`) and was not launched from a discoverable .rdp file, so it cannot be seamlessly moved to another monitor."
                 .to_owned(),
         );
     };
 
     let bytes = fs::read(rdp_path)
-        .map_err(|e| format!("failed to read matched .rdp file {rdp_path}: {e}"))?;
+        .map_err(|e| format!("failed to read source .rdp file {rdp_path}: {e}"))?;
     let mut doc = RdpDocument::parse_bytes(&bytes)
-        .map_err(|e| format!("failed to parse matched .rdp file {rdp_path}: {e}"))?;
+        .map_err(|e| format!("failed to parse source .rdp file {rdp_path}: {e}"))?;
 
     let signing_cert = policy.rdp_sign_cert_thumbprint.value.as_deref();
     if policy.require_signed_rdp.value && signing_cert.is_none() {
         return Err(
-            "Blocked by Group Policy (RequireSignedRdp=1): cannot launch a temporary single-monitor reconnect copy without a configured signing certificate."
+            "Blocked by Group Policy (RequireSignedRdp=1): cannot launch a temporary monitor-move copy without a configured signing certificate."
                 .to_owned(),
         );
     }
@@ -386,32 +424,18 @@ fn move_multi_monitor_span_session(
             to_display_name: target_display.friendly_name.clone(),
             action: "would_reconnect_single".to_owned(),
             detail: format!(
-                "Would launch temporary single-monitor copy of {rdp_path} targeting mstsc_id={} ({}).",
-                target_display.mstsc_id, target_display.friendly_name
+                "Would seamlessly move {rdp_path} to mstsc_id={} ({} {}x{}) via temporary .rdp takeover (original file untouched).",
+                target_display.mstsc_id,
+                target_display.friendly_name,
+                target_display.bounds.width(),
+                target_display.bounds.height()
             ),
             dry_run: true,
         });
     }
 
-    doc.set("use multimon", RdpValueType::Int, "0");
-    doc.remove("selectedmonitors");
-    doc.set("screen mode id", RdpValueType::Int, "2");
-    let wp = WinPosStr::on_display(target_display, true);
-    doc.set("winposstr", RdpValueType::Str, wp.format_value());
-    apply_enforced_policy_keys(&mut doc, policy);
-    doc.remove("signature");
-    doc.remove("signscope");
-
-    let temp_dir = std::env::temp_dir().join("RdpCraft");
-    fs::create_dir_all(&temp_dir)
-        .map_err(|e| format!("failed to create temp dir {}: {e}", temp_dir.display()))?;
-    let temp_path = temp_dir.join(format!("move-{}-{}.rdp", session.pid, target_display.mstsc_id));
-    fs::write(&temp_path, doc.to_bytes())
-        .map_err(|e| format!("failed to write temp reconnect file: {e}"))?;
-
-    if let Some(thumb) = signing_cert {
-        run_rdpsign(&temp_path, thumb)?;
-    }
+    let (temp_path, file_name) =
+        write_temp_move_rdp(&mut doc, rdp_path, target_display, policy, signing_cert)?;
 
     let mstsc = system32_exe("mstsc.exe");
     crate::process::spawn_detached_no_inherit(&mstsc, &[temp_path.as_os_str()], true)
@@ -430,11 +454,137 @@ fn move_multi_monitor_span_session(
         to_display_name: target_display.friendly_name.clone(),
         action: "reconnected_single".to_owned(),
         detail: format!(
-            "Launched seamless single-monitor reconnect targeting mstsc_id={} ({}) without modifying the saved .rdp file.",
-            target_display.mstsc_id, target_display.friendly_name
+            "Moving {file_name} to mstsc_id={} ({} {}x{}) via seamless reconnect (remote apps stay open; original .rdp untouched).",
+            target_display.mstsc_id,
+            target_display.friendly_name,
+            target_display.bounds.width(),
+            target_display.bounds.height()
         ),
         dry_run: false,
     })
+}
+
+fn write_temp_move_rdp(
+    doc: &mut RdpDocument,
+    rdp_path: &str,
+    target_display: &DisplayInfo,
+    policy: &EffectivePolicy,
+    signing_cert: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+    // Pin explicitly via `use multimon:i:1` + `selectedmonitors:s:<target_id>` so mstsc.exe
+    // unconditionally opens fullscreen on the exact target display across any resolution/DPI/coords.
+    doc.set("use multimon", RdpValueType::Int, "1");
+    doc.set(
+        "selectedmonitors",
+        RdpValueType::Str,
+        target_display.mstsc_id.to_string(),
+    );
+    doc.set("screen mode id", RdpValueType::Int, "2");
+    doc.set(
+        "desktopwidth",
+        RdpValueType::Int,
+        target_display.bounds.width().to_string(),
+    );
+    doc.set(
+        "desktopheight",
+        RdpValueType::Int,
+        target_display.bounds.height().to_string(),
+    );
+    let wp = WinPosStr::on_display(target_display, true);
+    doc.set("winposstr", RdpValueType::Str, wp.format_value());
+    apply_enforced_policy_keys(doc, policy);
+    doc.remove("signature");
+    doc.remove("signscope");
+
+    // Preserve the original .rdp filename inside a target-monitor subdir so mstsc's window title
+    // keeps the friendly connection name and subsequent moves can read the temp file again.
+    let temp_root = std::env::temp_dir().join("RdpCraft");
+    prune_stale_temp_move_files(&temp_root);
+    let target_dir = temp_root.join(format!("move-m{}", target_display.mstsc_id));
+    fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("failed to create temp dir {}: {e}", target_dir.display()))?;
+    let file_name = Path::new(rdp_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .unwrap_or("session.rdp")
+        .to_owned();
+    let temp_path = target_dir.join(&file_name);
+    fs::write(&temp_path, doc.to_bytes())
+        .map_err(|e| format!("failed to write temp reconnect file: {e}"))?;
+
+    if let Some(thumb) = signing_cert {
+        run_rdpsign(&temp_path, thumb)?;
+    }
+
+    Ok((temp_path, file_name))
+}
+
+fn prune_stale_temp_move_files(temp_root: &Path) {
+    let cutoff = std::time::Duration::from_hours(24);
+    let Ok(entries) = fs::read_dir(temp_root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with("move-") {
+            continue;
+        }
+        let path = entry.path();
+        let is_old = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > cutoff);
+        if is_old {
+            if path.is_dir() {
+                let _ = fs::remove_dir_all(&path);
+            } else {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+}
+
+fn rdp_file_uses_multimon(path: &str) -> bool {
+    let Ok(bytes) = fs::read(path) else {
+        return false;
+    };
+    let Ok(doc) = RdpDocument::parse_bytes(&bytes) else {
+        return false;
+    };
+    doc.get_str("use multimon")
+        .is_some_and(|v| v.trim() == "1")
+}
+
+/// Extract the `.rdp` file path from a Windows `mstsc.exe` command line string.
+pub fn extract_rdp_path_from_cmdline(cmdline: &str) -> Option<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+
+    for ch in cmdline.chars() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            c if c.is_whitespace() && !in_quotes => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+
+    // Skip argv[0] (`mstsc.exe`) and return the first argument ending in `.rdp`.
+    tokens
+        .into_iter()
+        .skip(1)
+        .find(|arg| arg.to_ascii_lowercase().ends_with(".rdp"))
 }
 
 fn emit_move_audit(
@@ -789,6 +939,141 @@ enum MoveWindowOutcome {
     MovedWindowedFallback,
     MovedWindowed,
     Failed(String),
+}
+
+#[cfg(windows)]
+fn query_process_rdp_path(pid: u32) -> Option<String> {
+    let cmd = query_process_command_line(pid)?;
+    let path = extract_rdp_path_from_cmdline(&cmd)?;
+    Path::new(&path).is_file().then_some(path)
+}
+
+#[cfg(not(windows))]
+fn query_process_rdp_path(_pid: u32) -> Option<String> {
+    None
+}
+
+#[cfg(windows)]
+fn query_process_command_line(pid: u32) -> Option<String> {
+    use std::ffi::c_void;
+
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+
+    #[repr(C)]
+    struct UnicodeString {
+        length: u16,
+        maximum_length: u16,
+        buffer: *const u16,
+    }
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtQueryInformationProcess(
+            process_handle: HANDLE,
+            process_information_class: u32,
+            process_information: *mut c_void,
+            process_information_length: u32,
+            return_length: *mut u32,
+        ) -> i32;
+    }
+
+    const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let result = (|| {
+        let mut buf = vec![0u8; 4096];
+        let mut ret_len = 0u32;
+        let mut status = unsafe {
+            NtQueryInformationProcess(
+                handle,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buf.as_mut_ptr().cast::<c_void>(),
+                u32::try_from(buf.len()).unwrap_or(4096),
+                &raw mut ret_len,
+            )
+        };
+        if status < 0 && ret_len > 0 && ret_len <= 65_536 {
+            buf.resize(ret_len as usize, 0);
+            status = unsafe {
+                NtQueryInformationProcess(
+                    handle,
+                    PROCESS_COMMAND_LINE_INFORMATION,
+                    buf.as_mut_ptr().cast::<c_void>(),
+                    ret_len,
+                    &raw mut ret_len,
+                )
+            };
+        }
+        if status < 0 || buf.len() < std::mem::size_of::<UnicodeString>() {
+            return None;
+        }
+        // SAFETY: `buf` is at least `size_of::<UnicodeString>()` bytes and populated by ntdll.
+        let us = unsafe { std::ptr::read_unaligned(buf.as_ptr().cast::<UnicodeString>()) };
+        if us.length == 0 || us.buffer.is_null() || us.length % 2 != 0 {
+            return None;
+        }
+        let base_addr = buf.as_ptr() as usize;
+        let buf_end = base_addr + buf.len();
+        let str_addr = us.buffer as usize;
+        let byte_len = usize::from(us.length);
+        if str_addr < base_addr || str_addr.saturating_add(byte_len) > buf_end {
+            return None;
+        }
+        let slice = unsafe { std::slice::from_raw_parts(us.buffer, byte_len / 2) };
+        Some(String::from_utf16_lossy(slice))
+    })();
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    result
+}
+
+#[cfg(windows)]
+fn is_process_elevated(pid: u32) -> Option<bool> {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    let proc_handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut token = HANDLE::default();
+    let opened = unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &raw mut token) };
+    unsafe {
+        let _ = CloseHandle(proc_handle);
+    }
+    opened.ok()?;
+
+    let mut elev = TOKEN_ELEVATION::default();
+    let mut ret_len = 0u32;
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            Some((&raw mut elev).cast::<c_void>()),
+            u32::try_from(size_of::<TOKEN_ELEVATION>()).unwrap_or(4),
+            &raw mut ret_len,
+        )
+    };
+    unsafe {
+        let _ = CloseHandle(token);
+    }
+    ok.ok().map(|()| elev.TokenIsElevated != 0)
+}
+
+#[cfg(not(windows))]
+fn is_process_elevated(_pid: u32) -> Option<bool> {
+    None
+}
+
+fn is_current_process_elevated() -> bool {
+    is_process_elevated(std::process::id()).unwrap_or(false)
 }
 
 #[cfg(windows)]
@@ -1290,7 +1575,10 @@ mod tests {
             is_fullscreen: fullscreen,
             is_foreground: fg,
             is_multi_monitor_span: false,
+            is_multimon_mode: false,
+            is_elevated: false,
             current_mstsc_ids: vec![0],
+            launched_rdp_path: None,
             matched_rdp_path: Some(format!(r"C:\RDP\{title}.rdp")),
             target_mstsc_ids: vec![0],
             is_multi_monitor_target: false,
@@ -1382,5 +1670,22 @@ mod tests {
                 .hwnd,
             0x20
         );
+    }
+
+    #[test]
+    fn extracts_rdp_path_from_quoted_and_unquoted_mstsc_cmdlines() {
+        assert_eq!(
+            extract_rdp_path_from_cmdline(r#""mstsc.exe" "C:\Users\demo\Desktop\VSFGOV.rdp""#).as_deref(),
+            Some(r"C:\Users\demo\Desktop\VSFGOV.rdp")
+        );
+        assert_eq!(
+            extract_rdp_path_from_cmdline(r#"C:\Windows\System32\mstsc.exe "C:\My RDP\Prod Jump.rdp" /f"#).as_deref(),
+            Some(r"C:\My RDP\Prod Jump.rdp")
+        );
+        assert_eq!(
+            extract_rdp_path_from_cmdline(r"mstsc.exe C:\RDP\host.rdp").as_deref(),
+            Some(r"C:\RDP\host.rdp")
+        );
+        assert!(extract_rdp_path_from_cmdline(r"mstsc.exe /v:192.0.2.10").is_none());
     }
 }

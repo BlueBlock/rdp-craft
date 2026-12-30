@@ -6,7 +6,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rdpcraft_core::display::{DisplayInfo, FallbackRule, MonitorBinding, WindowMode};
+use rdpcraft_core::display::{
+    DisplayInfo, FallbackRule, MonitorBinding, MoveTarget, WindowMode, ordered_displays_spatial,
+};
 use rdpcraft_core::lint::{LintReport, lint_document};
 use rdpcraft_core::policy::{BindingsStore, EffectivePolicy, SidecarBinding};
 use rdpcraft_core::rdp::{RdpDiffItem, RdpDocument, RdpEncoding, RdpValueType, SignatureInfo};
@@ -40,6 +42,10 @@ use rdpcraft_win::update::{
 use rdpcraft_win::window_state::{
     apply_hwnd_window_placement, capture_and_save_editor_window_state,
     load_resolved_editor_window_placement, show_hwnd_window,
+};
+use rdpcraft_win::windows_rdp::{
+    MoveSessionOptions, SessionSelector, inspect_active_rdp_sessions, move_active_session,
+    reanchor_sessions,
 };
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
@@ -537,6 +543,14 @@ fn handle_ipc_request(
         return None;
     }
 
+    if matches!(
+        req.action.as_str(),
+        "list_sessions" | "move_session" | "reanchor_sessions"
+    ) {
+        spawn_sessions_task(req.action, req.payload, req.id, proxy.clone());
+        return None;
+    }
+
     let result = dispatch_action(session, &req.action, &req.payload, hwnd_raw, proxy);
     Some(match result {
         Ok(data) => serde_json::json!({ "id": req.id, "ok": true, "data": data }),
@@ -627,6 +641,94 @@ fn spawn_tray_task(
                     .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
             }
             _ => Err("unsupported tray action".to_owned()),
+        };
+        let envelope = match outcome {
+            Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),
+            Err(error) => serde_json::json!({ "id": req_id, "ok": false, "error": error }),
+        };
+        if let Ok(json_str) = serde_json::to_string(&envelope) {
+            let _ = tx.send_event(UserEvent::IpcResponse(json_str));
+        }
+    });
+}
+
+fn build_sessions_payload() -> Result<serde_json::Value, String> {
+    let displays = enumerate_displays().unwrap_or_default();
+    let ordered: Vec<DisplayInfo> = ordered_displays_spatial(&displays)
+        .into_iter()
+        .cloned()
+        .collect();
+    let sessions = inspect_active_rdp_sessions()?;
+    let policy = load_effective_policy().effective;
+    serde_json::to_value(serde_json::json!({
+        "sessions": sessions,
+        "displays": ordered,
+        "blocked_by_gpo": policy.disable_live_window_move.value,
+    }))
+    .map_err(|e| e.to_string())
+}
+
+fn spawn_sessions_task(
+    action: String,
+    payload: serde_json::Value,
+    req_id: u64,
+    tx: tao::event_loop::EventLoopProxy<UserEvent>,
+) {
+    std::thread::spawn(move || {
+        let outcome: Result<serde_json::Value, String> = match action.as_str() {
+            "list_sessions" => build_sessions_payload(),
+            "move_session" => {
+                let hwnd = payload
+                    .get("hwnd")
+                    .and_then(serde_json::Value::as_i64)
+                    .and_then(|v| isize::try_from(v).ok());
+                let target = match payload.get("target") {
+                    Some(v) if v.as_str() == Some("prev") => MoveTarget::Prev,
+                    Some(v) if v.as_str() == Some("next") => MoveTarget::Next,
+                    Some(v) => v
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .map_or(MoveTarget::Next, MoveTarget::MonitorId),
+                    None => MoveTarget::Next,
+                };
+                let allow_reconnect = payload
+                    .get("allow_reconnect")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let selector = SessionSelector {
+                    hwnd,
+                    ..Default::default()
+                };
+                let opts = MoveSessionOptions {
+                    allow_reconnect,
+                    dry_run: false,
+                };
+                move_active_session(&selector, target, opts).and_then(|res| {
+                    let snapshot =
+                        build_sessions_payload().unwrap_or_else(|_| serde_json::json!({}));
+                    serde_json::to_value(serde_json::json!({
+                        "result": res,
+                        "snapshot": snapshot,
+                    }))
+                    .map_err(|e| e.to_string())
+                })
+            }
+            "reanchor_sessions" => {
+                let multi = payload
+                    .get("multi_monitor")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                reanchor_sessions(multi, false).and_then(|report| {
+                    let snapshot =
+                        build_sessions_payload().unwrap_or_else(|_| serde_json::json!({}));
+                    serde_json::to_value(serde_json::json!({
+                        "report": report,
+                        "snapshot": snapshot,
+                    }))
+                    .map_err(|e| e.to_string())
+                })
+            }
+            _ => Err("unsupported sessions action".to_owned()),
         };
         let envelope = match outcome {
             Ok(data) => serde_json::json!({ "id": req_id, "ok": true, "data": data }),

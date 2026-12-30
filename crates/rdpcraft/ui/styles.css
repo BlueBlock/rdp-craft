@@ -206,15 +206,24 @@ code, pre, .scrubbed-textarea, .summary-code {
 .status-and-actions {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .status-pills, .action-bar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
+}
+
+.action-bar .btn-ghost {
+  padding: 5px 7px;
+}
+
+.action-bar .btn-secondary,
+.action-bar .btn-primary {
+  padding: 5px 9px;
 }
 
 /* Pills */
@@ -1122,6 +1131,23 @@ kbd {
   background: var(--ok-text);
 }
 
+.btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent-border);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+
 /* Connections Quick-Switcher Modal */
 .conn-toolbar {
   display: flex;
@@ -1185,6 +1211,42 @@ kbd {
 .conn-row:hover {
   border-color: var(--border-strong);
   background: var(--surface-hover);
+}
+
+.conn-row.session-row {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  text-align: left;
+}
+
+.session-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.session-move-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.session-mon-btn {
+  padding: 4px 9px;
+  font-size: 12px;
+}
+
+.session-mon-btn.current {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+  cursor: default;
+  opacity: 0.9;
 }
 
 .conn-meta {
