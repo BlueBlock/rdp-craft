@@ -167,6 +167,7 @@ fn read_gpo_layer(is_hklm: bool) -> PolicyLayer {
         disable_update_check: reg_read_bool(hkey, "DisableUpdateCheck"),
         disable_self_update: reg_read_bool(hkey, "DisableSelfUpdate"),
         update_feed_url: reg_read_string(hkey, "UpdateFeedUrl"),
+        move_hotkeys_enabled: None,
     };
 
     unsafe {

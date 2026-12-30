@@ -14,6 +14,9 @@ pub const RUN_STARTUP_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion
 /// Registry value name under `HKCU\...\Run` for the `RdpCraft` tray watcher.
 pub const RUN_STARTUP_VALUE_NAME: &str = "RdpCraftTray";
 
+/// Shortcut description for the global RDP monitor-move hotkeys registered by the tray watcher.
+pub const MOVE_HOTKEYS_LABEL: &str = "Ctrl+Alt+Shift+Left / Right";
+
 /// Current operational and sign-in startup status of the pure-Win32 `RdpCraft` tray watcher.
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,21 +28,37 @@ pub struct TrayStatus {
     pub gpo_locked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpo_enforced_value: Option<bool>,
+    pub move_hotkeys_enabled: bool,
+    pub move_hotkeys_registered: bool,
+    pub live_window_move_blocked_by_gpo: bool,
+    pub move_hotkeys_shortcut: String,
     pub watched_directories: Vec<String>,
 }
 
 /// Inspect whether the tray watcher is running, whether sign-in autostart is registered, and any
-/// `TrayAutoStart` GPO lock.
+/// `TrayAutoStart` / `DisableLiveWindowMove` GPO locks.
 pub fn tray_status() -> TrayStatus {
     let loaded = crate::gpo::load_effective_policy();
     let eff = &loaded.effective;
     let autostart_command = read_hkcu_run_value();
+    let blocked_by_gpo = eff.disable_live_window_move.value;
+    let move_hotkeys_enabled = !blocked_by_gpo && loaded.user.move_hotkeys_enabled.unwrap_or(true);
+    let running = is_tray_running();
+    let move_hotkeys_registered = if running {
+        query_tray_hotkeys_mask() == 0b11
+    } else {
+        false
+    };
     TrayStatus {
-        running: is_tray_running(),
+        running,
         autostart_registered: autostart_command.is_some(),
         autostart_command,
         gpo_locked: eff.tray_auto_start.locked,
         gpo_enforced_value: eff.tray_auto_start.locked.then_some(eff.tray_auto_start.value),
+        move_hotkeys_enabled,
+        move_hotkeys_registered,
+        live_window_move_blocked_by_gpo: blocked_by_gpo,
+        move_hotkeys_shortcut: MOVE_HOTKEYS_LABEL.to_owned(),
         watched_directories: eff.watched_directories.value.clone(),
     }
 }
@@ -153,6 +172,96 @@ pub fn set_tray_autostart(enabled: bool) -> Result<TrayStatus, String> {
         let _ = enabled;
         Err("Tray sign-in autostart is Windows-only".to_owned())
     }
+}
+
+/// Enable or disable global tray move hotkeys (`Ctrl+Alt+Shift+Left` / `Right`), persisting to
+/// `%APPDATA%\RdpCraft\config.toml` and updating a running tray watcher live without restart.
+pub fn set_tray_move_hotkeys(enabled: bool) -> Result<TrayStatus, String> {
+    let loaded = crate::gpo::load_effective_policy();
+    let eff = &loaded.effective;
+    if enabled && eff.disable_live_window_move.value {
+        return Err(
+            "Blocked by Group Policy (DisableLiveWindowMove=1 is enforced by your administrator)."
+                .to_owned(),
+        );
+    }
+
+    let mut updated_user = loaded.user;
+    updated_user.move_hotkeys_enabled = Some(enabled);
+    crate::gpo::save_user_config_layer(&updated_user)?;
+
+    #[cfg(windows)]
+    {
+        notify_tray_reload_config();
+    }
+
+    crate::audit::emit_audit_event(
+        eff,
+        crate::audit::AuditLevel::Info,
+        1006,
+        "tray_hotkeys_updated",
+        &format!("Updated RdpCraft tray live-move hotkeys to {enabled}"),
+    );
+
+    Ok(tray_status())
+}
+
+#[cfg(windows)]
+fn notify_tray_reload_config() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW,
+    };
+
+    if let Some(hwnd) = find_tray_window() {
+        let mut res = 0usize;
+        unsafe {
+            let _ = SendMessageTimeoutW(
+                hwnd,
+                TRAY_RELOAD_CONFIG_MSG,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG | SMTO_NORMAL,
+                1000,
+                Some(&raw mut res),
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_tray_hotkeys_mask() -> u8 {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SMTO_ABORTIFHUNG, SMTO_NORMAL, SendMessageTimeoutW,
+    };
+
+    let Some(hwnd) = find_tray_window() else {
+        return 0;
+    };
+    let mut res = 0usize;
+    let ok = unsafe {
+        SendMessageTimeoutW(
+            hwnd,
+            TRAY_QUERY_HOTKEYS_MSG,
+            WPARAM(0),
+            LPARAM(0),
+            SMTO_ABORTIFHUNG | SMTO_NORMAL,
+            500,
+            Some(&raw mut res),
+        )
+        .0 != 0
+    };
+    if ok {
+        u8::try_from(res & 0xFF).unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+#[cfg(not(windows))]
+fn query_tray_hotkeys_mask() -> u8 {
+    0
 }
 
 /// Return `true` if the `RdpCraft` tray watcher message window is currently active in this session.
@@ -360,9 +469,17 @@ pub fn run_tray_watcher(debounce_ms: u32) -> Result<(), String> {
 #[cfg(windows)]
 const TRAY_CALLBACK_MSG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 10;
 #[cfg(windows)]
+const TRAY_RELOAD_CONFIG_MSG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 11;
+#[cfg(windows)]
+const TRAY_QUERY_HOTKEYS_MSG: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 12;
+#[cfg(windows)]
 const DEBOUNCE_TIMER_ID: usize = 42;
 #[cfg(windows)]
 const TRAY_ICON_ID: u32 = 1;
+#[cfg(windows)]
+const HOTKEY_MOVE_PREV: i32 = 101;
+#[cfg(windows)]
+const HOTKEY_MOVE_NEXT: i32 = 102;
 
 #[cfg(windows)]
 const CMD_OPEN_EDITOR: usize = 1001;
@@ -375,11 +492,28 @@ const CMD_SNAP_WINDOWS: usize = 1004;
 #[cfg(windows)]
 const CMD_REANCHOR_MULTI: usize = 1005;
 #[cfg(windows)]
+const CMD_TOGGLE_MOVE_HOTKEYS: usize = 1006;
+#[cfg(windows)]
 const CMD_QUIT: usize = 1099;
 #[cfg(windows)]
 const CMD_QUICK_LAUNCH_BASE: usize = 2000;
 #[cfg(windows)]
 const MAX_QUICK_LAUNCH_ITEMS: usize = 25;
+#[cfg(windows)]
+const CMD_MOVE_SESSION_BASE: usize = 3000;
+#[cfg(windows)]
+const MAX_MOVE_SESSION_ITEMS: usize = 120;
+
+#[cfg(windows)]
+static MOVE_IN_PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy)]
+struct TrayMoveAction {
+    hwnd: isize,
+    target: rdpcraft_core::display::MoveTarget,
+    allow_reconnect: bool,
+}
 
 #[cfg(windows)]
 struct TrayState {
@@ -388,6 +522,8 @@ struct TrayState {
     hicon: windows::Win32::UI::WindowsAndMessaging::HICON,
     exe_path: PathBuf,
     quick_launch_paths: std::cell::RefCell<Vec<PathBuf>>,
+    move_session_actions: std::cell::RefCell<Vec<TrayMoveAction>>,
+    hotkeys_mask: std::cell::Cell<u8>,
 }
 
 #[cfg(windows)]
@@ -435,12 +571,15 @@ fn run_tray_win32(debounce_ms: u32) -> Result<(), String> {
         hicon,
         exe_path,
         quick_launch_paths: std::cell::RefCell::new(Vec::new()),
+        move_session_actions: std::cell::RefCell::new(Vec::new()),
+        hotkeys_mask: std::cell::Cell::new(0),
     });
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (&raw const *state) as isize);
     }
 
     add_tray_icon(hwnd, hicon);
+    sync_move_hotkeys(hwnd, &state);
     let display_state_guid = GUID_CONSOLE_DISPLAY_STATE;
     let power_notify = unsafe {
         RegisterPowerSettingNotification(
@@ -457,7 +596,10 @@ fn run_tray_win32(debounce_ms: u32) -> Result<(), String> {
         AuditLevel::Info,
         1000,
         "tray_started",
-        &format!("RdpCraft tray watcher started (settle debounce={debounce_ms}ms)"),
+        &format!(
+            "RdpCraft tray watcher started (settle debounce={debounce_ms}ms, hotkeys_mask=0x{:X})",
+            state.hotkeys_mask.get()
+        ),
     );
 
     let mut msg = MSG::default();
@@ -468,6 +610,7 @@ fn run_tray_win32(debounce_ms: u32) -> Result<(), String> {
         }
     }
 
+    unregister_move_hotkeys(hwnd, &state);
     remove_tray_icon(hwnd);
     if let Some(p) = power_notify {
         unsafe {
@@ -542,7 +685,8 @@ unsafe extern "system" fn tray_wnd_proc(
     use windows::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, KillTimer, PBT_APMRESUMEAUTOMATIC,
         PBT_APMRESUMESUSPEND, PBT_POWERSETTINGCHANGE, PostQuitMessage, SetTimer, WM_COMMAND,
-        WM_DESTROY, WM_DISPLAYCHANGE, WM_LBUTTONDBLCLK, WM_POWERBROADCAST, WM_RBUTTONUP, WM_TIMER,
+        WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_POWERBROADCAST,
+        WM_RBUTTONUP, WM_TIMER,
     };
 
     let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const TrayState;
@@ -554,6 +698,34 @@ unsafe extern "system" fn tray_wnd_proc(
         }
 
         match msg {
+            TRAY_RELOAD_CONFIG_MSG => {
+                sync_move_hotkeys(hwnd, state);
+                return LRESULT(0);
+            }
+            TRAY_QUERY_HOTKEYS_MSG => {
+                return LRESULT(isize::from(state.hotkeys_mask.get()));
+            }
+            WM_HOTKEY => {
+                let id = i32::try_from(wparam.0).unwrap_or(0);
+                if id == HOTKEY_MOVE_PREV {
+                    spawn_move_session_task(
+                        hwnd,
+                        crate::windows_rdp::SessionSelector::default(),
+                        rdpcraft_core::display::MoveTarget::Prev,
+                        false,
+                        true,
+                    );
+                } else if id == HOTKEY_MOVE_NEXT {
+                    spawn_move_session_task(
+                        hwnd,
+                        crate::windows_rdp::SessionSelector::default(),
+                        rdpcraft_core::display::MoveTarget::Next,
+                        false,
+                        true,
+                    );
+                }
+                return LRESULT(0);
+            }
             WM_DISPLAYCHANGE => {
                 unsafe {
                     SetTimer(Some(hwnd), DEBOUNCE_TIMER_ID, state.debounce_ms, None);
@@ -684,6 +856,7 @@ fn handle_menu_command(
                 );
             }
         }
+        CMD_TOGGLE_MOVE_HOTKEYS => toggle_move_hotkeys_from_menu(hwnd),
         CMD_QUIT => unsafe {
             PostQuitMessage(0);
         },
@@ -699,7 +872,308 @@ fn handle_menu_command(
                 );
             }
         }
+        id if (CMD_MOVE_SESSION_BASE..CMD_MOVE_SESSION_BASE + MAX_MOVE_SESSION_ITEMS)
+            .contains(&id) =>
+        {
+            let idx = id - CMD_MOVE_SESSION_BASE;
+            if let Some(act) = state.move_session_actions.borrow().get(idx).copied() {
+                spawn_move_session_task(
+                    hwnd,
+                    crate::windows_rdp::SessionSelector {
+                        hwnd: Some(act.hwnd),
+                        ..Default::default()
+                    },
+                    act.target,
+                    act.allow_reconnect,
+                    false,
+                );
+            }
+        }
         _ => {}
+    }
+}
+
+#[cfg(windows)]
+fn toggle_move_hotkeys_from_menu(hwnd: windows::Win32::Foundation::HWND) {
+    let loaded = crate::gpo::load_effective_policy();
+    let currently_enabled = !loaded.effective.disable_live_window_move.value
+        && loaded.user.move_hotkeys_enabled.unwrap_or(true);
+    match set_tray_move_hotkeys(!currently_enabled) {
+        Ok(st) => {
+            let status_text = if st.move_hotkeys_enabled {
+                if st.move_hotkeys_registered {
+                    format!("Enabled global move hotkeys ({MOVE_HOTKEYS_LABEL}).")
+                } else {
+                    format!(
+                        "Enabled move hotkeys, but another app already claimed {MOVE_HOTKEYS_LABEL}."
+                    )
+                }
+            } else {
+                "Disabled global RDP move hotkeys.".to_owned()
+            };
+            show_tray_balloon(hwnd, "RdpCraft Move Hotkeys", &status_text);
+        }
+        Err(err) => show_tray_balloon(hwnd, "RdpCraft Move Hotkeys", &err),
+    }
+}
+
+#[cfg(windows)]
+fn sync_move_hotkeys(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, VK_LEFT, VK_RIGHT,
+    };
+
+    unregister_move_hotkeys(hwnd, state);
+
+    let loaded = crate::gpo::load_effective_policy();
+    let enabled = !loaded.effective.disable_live_window_move.value
+        && loaded.user.move_hotkeys_enabled.unwrap_or(true);
+    if !enabled {
+        return;
+    }
+
+    let mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+    let mut mask = 0u8;
+    if unsafe { RegisterHotKey(Some(hwnd), HOTKEY_MOVE_PREV, mods, u32::from(VK_LEFT.0)) }.is_ok()
+    {
+        mask |= 0b01;
+    }
+    if unsafe { RegisterHotKey(Some(hwnd), HOTKEY_MOVE_NEXT, mods, u32::from(VK_RIGHT.0)) }.is_ok()
+    {
+        mask |= 0b10;
+    }
+    state.hotkeys_mask.set(mask);
+}
+
+#[cfg(windows)]
+fn unregister_move_hotkeys(hwnd: windows::Win32::Foundation::HWND, state: &TrayState) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
+
+    let mask = state.hotkeys_mask.get();
+    if (mask & 0b01) != 0 {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MOVE_PREV);
+        }
+    }
+    if (mask & 0b10) != 0 {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_MOVE_NEXT);
+        }
+    }
+    state.hotkeys_mask.set(0);
+}
+
+#[cfg(windows)]
+fn spawn_move_session_task(
+    tray_hwnd: windows::Win32::Foundation::HWND,
+    selector: crate::windows_rdp::SessionSelector,
+    target: rdpcraft_core::display::MoveTarget,
+    allow_reconnect: bool,
+    from_hotkey: bool,
+) {
+    use std::sync::atomic::Ordering;
+
+    struct InProgressGuard;
+    impl Drop for InProgressGuard {
+        fn drop(&mut self) {
+            MOVE_IN_PROGRESS.store(false, Ordering::SeqCst);
+        }
+    }
+
+    if MOVE_IN_PROGRESS
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+
+    let hwnd_raw = tray_hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let _guard = InProgressGuard;
+        let hwnd = windows::Win32::Foundation::HWND(hwnd_raw as *mut std::ffi::c_void);
+        let opts = crate::windows_rdp::MoveSessionOptions {
+            allow_reconnect,
+            dry_run: false,
+        };
+        match crate::windows_rdp::move_active_session(&selector, target, opts) {
+            Ok(res) => {
+                // Keep successful hotkey moves quiet (no toast spam); surface partial/reconnect
+                // notices and explicit menu-driven moves clearly.
+                let should_notify = res.action == "requires_reconnect"
+                    || res.action == "moved_windowed_fallback"
+                    || (!from_hotkey && res.action != "already_on_target");
+                if should_notify {
+                    show_tray_balloon(hwnd, "RdpCraft Session Move", &res.detail);
+                }
+            }
+            Err(err) => {
+                // Silence hotkey presses when simply no RDP session is open.
+                let no_sessions = err.contains("No active full-desktop mstsc.exe");
+                if !from_hotkey || !no_sessions {
+                    show_tray_balloon(hwnd, "RdpCraft Session Move", &err);
+                }
+            }
+        }
+    });
+}
+
+#[cfg(windows)]
+fn append_move_session_submenu(
+    menu: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    state: &TrayState,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, MF_GRAYED, MF_POPUP, MF_STRING,
+    };
+    use windows::core::PCWSTR;
+
+    use crate::gpo::{load_effective_policy, to_wide_null};
+
+    {
+        state.move_session_actions.borrow_mut().clear();
+    }
+
+    let Ok(move_sub) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+
+    let policy = load_effective_policy().effective;
+    if policy.disable_live_window_move.value {
+        let msg = to_wide_null("(Disabled by Group Policy)");
+        unsafe {
+            let _ = AppendMenuW(move_sub, MF_STRING | MF_GRAYED, 0, PCWSTR(msg.as_ptr()));
+        }
+    } else {
+        let sessions = crate::windows_rdp::inspect_active_rdp_sessions().unwrap_or_default();
+        let displays = crate::displays::enumerate_displays().unwrap_or_default();
+        let ordered = rdpcraft_core::display::ordered_displays_spatial(&displays);
+
+        if sessions.is_empty() {
+            let msg = to_wide_null("(No active RDP sessions)");
+            unsafe {
+                let _ = AppendMenuW(move_sub, MF_STRING | MF_GRAYED, 0, PCWSTR(msg.as_ptr()));
+            }
+        } else if ordered.len() < 2 {
+            let msg = to_wide_null("(Connect 2+ monitors to move sessions)");
+            unsafe {
+                let _ = AppendMenuW(move_sub, MF_STRING | MF_GRAYED, 0, PCWSTR(msg.as_ptr()));
+            }
+        } else {
+            let mut actions = state.move_session_actions.borrow_mut();
+            for s in sessions.iter().take(10) {
+                append_single_session_move_submenu(move_sub, s, &ordered, &mut actions);
+            }
+        }
+    }
+
+    let sub_title = to_wide_null("Move Active Session");
+    unsafe {
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            move_sub.0 as usize,
+            PCWSTR(sub_title.as_ptr()),
+        );
+    }
+}
+
+#[cfg(windows)]
+fn append_single_session_move_submenu(
+    move_sub: windows::Win32::UI::WindowsAndMessaging::HMENU,
+    s: &crate::windows_rdp::ActiveRdpSession,
+    ordered: &[&rdpcraft_core::display::DisplayInfo],
+    actions: &mut Vec<TrayMoveAction>,
+) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
+    };
+    use windows::core::PCWSTR;
+
+    use crate::connections::format_win32_menu_label;
+    use crate::gpo::to_wide_null;
+
+    let Ok(sess_sub) = (unsafe { CreatePopupMenu() }) else {
+        return;
+    };
+    let short_title = s
+        .title
+        .rsplit_once(" - Remote Desktop Connection")
+        .map_or(s.title.as_str(), |(left, _)| left)
+        .trim();
+    let mode_tag = if s.is_multi_monitor_span {
+        "Multi-Monitor"
+    } else if s.is_fullscreen {
+        "Fullscreen"
+    } else {
+        "Windowed"
+    };
+
+    if actions.len() < MAX_MOVE_SESSION_ITEMS {
+        let cmd_id = CMD_MOVE_SESSION_BASE + actions.len();
+        actions.push(TrayMoveAction {
+            hwnd: s.hwnd,
+            target: rdpcraft_core::display::MoveTarget::Next,
+            allow_reconnect: s.is_multi_monitor_span,
+        });
+        let next_label = to_wide_null(if s.is_multi_monitor_span {
+            "Move to Next Monitor (Seamless Reconnect)"
+        } else {
+            "Move to Next Monitor"
+        });
+        unsafe {
+            let _ = AppendMenuW(sess_sub, MF_STRING, cmd_id, PCWSTR(next_label.as_ptr()));
+            let _ = AppendMenuW(sess_sub, MF_SEPARATOR, 0, PCWSTR::null());
+        }
+    }
+
+    for (pos, d) in ordered.iter().enumerate() {
+        if actions.len() >= MAX_MOVE_SESSION_ITEMS {
+            break;
+        }
+        let is_current = !s.is_multi_monitor_span
+            && s.current_mstsc_ids.len() == 1
+            && s.current_mstsc_ids[0] == d.mstsc_id;
+        let label_str = format_win32_menu_label(&format!(
+            "Monitor {} (ID {}): {} ({}x{}){}",
+            pos + 1,
+            d.mstsc_id,
+            d.friendly_name,
+            d.bounds.width(),
+            d.bounds.height(),
+            if is_current { "  [Current]" } else { "" }
+        ));
+        let wide = to_wide_null(&label_str);
+        if is_current {
+            unsafe {
+                let _ = AppendMenuW(
+                    sess_sub,
+                    MF_STRING | MF_CHECKED | MF_GRAYED,
+                    0,
+                    PCWSTR(wide.as_ptr()),
+                );
+            }
+        } else {
+            let cmd_id = CMD_MOVE_SESSION_BASE + actions.len();
+            actions.push(TrayMoveAction {
+                hwnd: s.hwnd,
+                target: rdpcraft_core::display::MoveTarget::MonitorId(d.mstsc_id),
+                allow_reconnect: s.is_multi_monitor_span,
+            });
+            unsafe {
+                let _ = AppendMenuW(sess_sub, MF_STRING, cmd_id, PCWSTR(wide.as_ptr()));
+            }
+        }
+    }
+
+    let sess_label = format_win32_menu_label(&format!("{short_title} [{mode_tag}]"));
+    let sess_wide = to_wide_null(&sess_label);
+    unsafe {
+        let _ = AppendMenuW(
+            move_sub,
+            MF_POPUP,
+            sess_sub.0 as usize,
+            PCWSTR(sess_wide.as_ptr()),
+        );
     }
 }
 
@@ -795,6 +1269,7 @@ fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND, state: &TraySt
     }
 
     append_quick_launch_submenu(menu, state);
+    append_move_session_submenu(menu, state);
 
     let items: &[(usize, Option<&str>)] = &[
         (CMD_IDENTIFY, Some("Identify Monitors")),
@@ -803,7 +1278,6 @@ fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND, state: &TraySt
         (CMD_SNAP_WINDOWS, Some("Snap Drifted RDP Windows Back")),
         (CMD_REANCHOR_MULTI, Some("Re-anchor Multi-Monitor Sessions")),
         (0, None),
-        (CMD_QUIT, Some("Quit RdpCraft Tray")),
     ];
 
     for &(id, label) in items {
@@ -817,6 +1291,29 @@ fn show_tray_context_menu(hwnd: windows::Win32::Foundation::HWND, state: &TraySt
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             }
         }
+    }
+
+    let loaded_pol = crate::gpo::load_effective_policy();
+    let blocked_gpo = loaded_pol.effective.disable_live_window_move.value;
+    let hk_enabled = !blocked_gpo && loaded_pol.user.move_hotkeys_enabled.unwrap_or(true);
+    let hk_flags = if blocked_gpo {
+        MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_GRAYED
+    } else if hk_enabled {
+        MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    let hk_label = to_wide_null(&format!("Move Hotkeys ({MOVE_HOTKEYS_LABEL})"));
+    let quit_w = to_wide_null("Quit RdpCraft Tray");
+    unsafe {
+        let _ = AppendMenuW(
+            menu,
+            hk_flags,
+            CMD_TOGGLE_MOVE_HOTKEYS,
+            PCWSTR(hk_label.as_ptr()),
+        );
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, PCWSTR(quit_w.as_ptr()));
     }
 
     let mut pt = POINT::default();

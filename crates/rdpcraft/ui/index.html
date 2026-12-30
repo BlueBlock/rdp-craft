@@ -253,7 +253,7 @@
       <div class="update-summary-grid">
         <div class="update-stat">
           <span class="summary-label">Installed Version</span>
-          <strong id="update-current-ver">v0.1.8</strong>
+          <strong id="update-current-ver">v0.1.9</strong>
         </div>
         <div class="update-stat">
           <span class="summary-label">Latest Available</span>
@@ -298,9 +298,9 @@
         <button class="btn btn-ghost modal-close" data-close="tray-modal" type="button">Close <kbd>Esc</kbd></button>
       </div>
 
-      <p class="muted-note">Runs as a lightweight pure-Win32 tray icon (zero idle WebView2). Watches <code>WM_DISPLAYCHANGE</code> and sleep/wake events, refreshes pinned <code>.rdp</code> monitor indices after DisplayPort settle, and snaps drifted single-monitor <code>mstsc.exe</code> windows back (leaving RemoteApps untouched).</p>
+      <p class="muted-note">Runs as a lightweight pure-Win32 tray icon (zero idle WebView2). Watches <code>WM_DISPLAYCHANGE</code> and sleep/wake events, refreshes pinned <code>.rdp</code> monitor indices after DisplayPort settle, snaps drifted windows back, and lets you move open fullscreen or windowed <code>mstsc.exe</code> sessions across monitors from the tray menu or global hotkeys (<kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd>).</p>
 
-      <div class="update-summary-grid">
+      <div class="update-summary-grid tray-summary-grid">
         <div class="update-stat">
           <span class="summary-label">Watcher Status</span>
           <strong id="tray-running-val">—</strong>
@@ -308,6 +308,10 @@
         <div class="update-stat">
           <span class="summary-label">Start at Sign-In</span>
           <strong id="tray-autostart-val">—</strong>
+        </div>
+        <div class="update-stat">
+          <span class="summary-label">Move Hotkeys</span>
+          <strong id="tray-hotkeys-val">—</strong>
         </div>
         <div class="update-stat">
           <span class="summary-label">Watched Folders</span>
@@ -320,6 +324,7 @@
       <div class="update-modal-actions">
         <button id="btn-tray-toggle-run" class="btn btn-primary" type="button">Start Tray Watcher</button>
         <button id="btn-tray-toggle-autostart" class="btn btn-secondary" type="button">Enable Start at Sign-In</button>
+        <button id="btn-tray-toggle-hotkeys" class="btn btn-secondary" type="button">Disable Move Hotkeys</button>
       </div>
     </div>
   </div>

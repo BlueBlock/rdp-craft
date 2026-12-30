@@ -15,7 +15,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use rdpcraft_core::display::{
-    DisplayInfo, ResolvedMonitorPlan, check_contiguity, resolve_binding,
+    DisplayInfo, MoveTarget, ResolvedMonitorPlan, check_contiguity, resolve_binding,
 };
 use rdpcraft_core::lint::{LintReport, LintSeverity, lint_document};
 use rdpcraft_core::policy::{EffectivePolicy, ResolvedBindingLookup};
@@ -32,10 +32,14 @@ use rdpcraft_win::shell_menu::{
 };
 use rdpcraft_win::sync::sync_watched_rdp_files;
 use rdpcraft_win::tray::{
-    run_tray_watcher, set_tray_autostart, start_tray_background, stop_tray_background, tray_status,
+    run_tray_watcher, set_tray_autostart, set_tray_move_hotkeys, start_tray_background,
+    stop_tray_background, tray_status,
 };
 use rdpcraft_win::update::{check_for_updates, install_update};
-use rdpcraft_win::windows_rdp::{inspect_active_rdp_sessions, reanchor_sessions};
+use rdpcraft_win::windows_rdp::{
+    MoveSessionOptions, SessionSelector, inspect_active_rdp_sessions, move_active_session,
+    reanchor_sessions,
+};
 use serde::Serialize;
 
 #[derive(Debug, Parser)]
@@ -146,12 +150,45 @@ enum Commands {
         /// Configure per-user sign-in startup (`HKCU\...\Run\RdpCraftTray`): `on` or `off`.
         #[arg(long, value_enum)]
         autostart: Option<ToggleArg>,
-        /// Output structured JSON (for `--status`, `--start`, `--stop`, or `--autostart`).
+        /// Enable or disable global tray move hotkeys (`Ctrl+Alt+Shift+Left`/`Right`): `on` or `off`.
+        #[arg(long, value_enum)]
+        hotkeys: Option<ToggleArg>,
+        /// Output structured JSON (for `--status`, `--start`, `--stop`, `--autostart`, or `--hotkeys`).
         #[arg(long)]
         json: bool,
     },
     /// Inspect live `mstsc.exe` (`TscShellContainerClass`) windows and check whether any drifted.
     Sessions {
+        /// Output structured JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dynamically move an open `mstsc.exe` session (fullscreen or windowed) to another monitor.
+    Move {
+        /// Move to the next physical monitor to the right (wraps around; default if no target flag is set).
+        #[arg(long, conflicts_with_all = ["prev", "monitor"])]
+        next: bool,
+        /// Move to the previous physical monitor to the left (wraps around).
+        #[arg(long, conflicts_with_all = ["next", "monitor"])]
+        prev: bool,
+        /// Move directly to a specific zero-based `mstsc /l` monitor ID (from `rdpcraft displays`).
+        #[arg(long, conflicts_with_all = ["next", "prev"])]
+        monitor: Option<u32>,
+        /// Target a specific window handle (decimal or `0x...` hex from `rdpcraft sessions`).
+        #[arg(long)]
+        hwnd: Option<String>,
+        /// Case-insensitive substring match against session window title or `.rdp` filename/host.
+        #[arg(long = "match")]
+        title_match: Option<String>,
+        /// Only act if an `mstsc.exe` window is currently in the foreground.
+        #[arg(long)]
+        active_only: bool,
+        /// Allow seamless single-monitor reconnect via temp `.rdp` copy if the session spans multiple monitors.
+        #[arg(long)]
+        reconnect: bool,
+        /// Preview which session and monitor would be targeted without moving any window.
+        #[arg(long)]
+        dry_run: bool,
         /// Output structured JSON.
         #[arg(long)]
         json: bool,
@@ -343,9 +380,31 @@ fn main() -> ExitCode {
             start,
             stop,
             autostart,
+            hotkeys,
             json,
-        }) => cmd_tray(debounce_ms, status, start, stop, autostart, json),
+        }) => cmd_tray(debounce_ms, status, start, stop, autostart, hotkeys, json),
         Some(Commands::Sessions { json }) => cmd_sessions(json),
+        Some(Commands::Move {
+            next,
+            prev,
+            monitor,
+            hwnd,
+            title_match,
+            active_only,
+            reconnect,
+            dry_run,
+            json,
+        }) => cmd_move(
+            next,
+            prev,
+            monitor,
+            hwnd.as_deref(),
+            title_match,
+            active_only,
+            reconnect,
+            dry_run,
+            json,
+        ),
         Some(Commands::Reanchor {
             multi_monitor,
             dry_run,
@@ -783,9 +842,10 @@ fn cmd_tray(
     start: bool,
     stop: bool,
     autostart: Option<ToggleArg>,
+    hotkeys: Option<ToggleArg>,
     json: bool,
 ) -> i32 {
-    if !status && !start && !stop && autostart.is_none() {
+    if !status && !start && !stop && autostart.is_none() && hotkeys.is_none() {
         return match run_tray_watcher(debounce_ms) {
             Ok(()) => 0,
             Err(err) => {
@@ -797,6 +857,8 @@ fn cmd_tray(
 
     let result = if let Some(toggle) = autostart {
         set_tray_autostart(matches!(toggle, ToggleArg::On))
+    } else if let Some(toggle) = hotkeys {
+        set_tray_move_hotkeys(matches!(toggle, ToggleArg::On))
     } else if start {
         start_tray_background()
     } else if stop {
@@ -828,6 +890,26 @@ fn cmd_tray(
                         )
                     } else {
                         String::new()
+                    }
+                );
+                println!(
+                    "  Move Hotkeys     : {} ({}){}",
+                    if st.live_window_move_blocked_by_gpo {
+                        "blocked by GPO"
+                    } else if st.move_hotkeys_enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    },
+                    st.move_hotkeys_shortcut,
+                    if st.running && st.move_hotkeys_enabled {
+                        if st.move_hotkeys_registered {
+                            " [registered]"
+                        } else {
+                            " [shortcut conflict]"
+                        }
+                    } else {
+                        ""
                     }
                 );
                 if let Some(cmd) = &st.autostart_command {
@@ -865,8 +947,20 @@ fn cmd_sessions(json: bool) -> i32 {
             } else {
                 println!("Active mstsc.exe windows ({}):", sessions.len());
                 for s in &sessions {
+                    let mode_tag = if s.is_multi_monitor_span {
+                        "MULTI-SPAN"
+                    } else if s.is_fullscreen {
+                        "FULLSCREEN"
+                    } else {
+                        match s.show_state {
+                            rdpcraft_win::windows_rdp::WindowShowState::Maximized => "MAXIMIZED",
+                            rdpcraft_win::windows_rdp::WindowShowState::Minimized => "MINIMIZED",
+                            rdpcraft_win::windows_rdp::WindowShowState::Normal => "WINDOWED",
+                        }
+                    };
+                    let fg_tag = if s.is_foreground { " [ACTIVE]" } else { "" };
                     println!(
-                        "  hwnd=0x{:X} pid={} | {} | current={:?} target={:?} drifted={}",
+                        "  hwnd=0x{:X} pid={} [{mode_tag}]{fg_tag} | {} | current={:?} target={:?} drifted={}",
                         s.hwnd, s.pid, s.title, s.current_mstsc_ids, s.target_mstsc_ids, s.is_drifted
                     );
                 }
@@ -875,6 +969,84 @@ fn cmd_sessions(json: bool) -> i32 {
         }
         Err(err) => {
             eprintln!("error: {err}");
+            2
+        }
+    }
+}
+
+fn parse_hwnd_arg(raw: &str) -> Result<isize, String> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+    {
+        isize::from_str_radix(hex, 16)
+            .map_err(|_| format!("invalid hex --hwnd value '{trimmed}'"))
+    } else {
+        trimmed
+            .parse::<isize>()
+            .map_err(|_| format!("invalid --hwnd value '{trimmed}' (expected decimal or 0x... hex)"))
+    }
+}
+
+#[allow(clippy::fn_params_excessive_bools, clippy::too_many_arguments)]
+fn cmd_move(
+    next: bool,
+    prev: bool,
+    monitor: Option<u32>,
+    hwnd_arg: Option<&str>,
+    title_match: Option<String>,
+    active_only: bool,
+    reconnect: bool,
+    dry_run: bool,
+    json: bool,
+) -> i32 {
+    let parsed_hwnd = match hwnd_arg.map(parse_hwnd_arg).transpose() {
+        Ok(h) => h,
+        Err(err) => {
+            if json {
+                print_json(&serde_json::json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("error: {err}");
+            }
+            return 2;
+        }
+    };
+
+    let target = if let Some(id) = monitor {
+        MoveTarget::MonitorId(id)
+    } else if prev {
+        MoveTarget::Prev
+    } else {
+        let _ = next;
+        MoveTarget::Next
+    };
+
+    let selector = SessionSelector {
+        hwnd: parsed_hwnd,
+        title_match,
+        active_only,
+    };
+    let options = MoveSessionOptions {
+        allow_reconnect: reconnect,
+        dry_run,
+    };
+
+    match move_active_session(&selector, target, options) {
+        Ok(res) => {
+            if json {
+                print_json(&res);
+            } else {
+                println!("[{}] {} — {}", res.action, res.title, res.detail);
+            }
+            i32::from(res.action == "requires_reconnect" || res.action == "moved_windowed_fallback")
+        }
+        Err(err) => {
+            if json {
+                print_json(&serde_json::json!({ "ok": false, "error": err }));
+            } else {
+                eprintln!("error: {err}");
+            }
             2
         }
     }

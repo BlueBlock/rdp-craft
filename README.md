@@ -54,10 +54,10 @@ Install a signed Full `.msix` per-user or provision machine-wide (all users) via
 
 ```powershell
 # Per-user install
-Add-AppxPackage -Path .\RdpCraft-0.1.8-x64.msix
+Add-AppxPackage -Path .\RdpCraft-0.1.9-x64.msix
 
 # Machine-wide provisioning (elevated / Intune / MDT)
-Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.8-x64.msix -SkipLicense
+Add-AppxProvisionedPackage -Online -PackagePath .\RdpCraft-0.1.9-x64.msix -SkipLicense
 ```
 
 To re-pack and sign a Full `.msix` with your organization's internal Code Signing certificate (automatically matching `Publisher` to the certificate Subject DN):
@@ -73,7 +73,7 @@ To re-pack and sign a Full `.msix` with your organization's internal Code Signin
 Deploy silently via Active Directory GPO Software Installation, Intune Win32/LOB, or SCCM:
 
 ```powershell
-msiexec /i RdpCraft-0.1.8-x64.msi /qn /norestart
+msiexec /i RdpCraft-0.1.9-x64.msi /qn /norestart
 ```
 
 The MSI installs to `%ProgramFiles%\RdpCraft`, appends the install directory to system `PATH`, and registers the classic `HKLM` cascading `.rdp` context menu baseline.
@@ -92,7 +92,7 @@ rdpcraft shell-menu install --mode sparse --dev-mode
 
 # Or pre-build a signed sparse .msix centrally for fleet deployment:
 .\packaging\msix\Build-Msix.ps1 -Mode Sparse -CertThumbprint <SHA256_OR_SHA1_THUMBPRINT>
-Add-AppxPackage -Path .\RdpCraft-0.1.8-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
+Add-AppxPackage -Path .\RdpCraft-0.1.9-x64-sparse.msix -ExternalLocation "C:\Program Files\RdpCraft"
 ```
 
 ### Mode 3 — Portable ZIP (Zero-Admin)
@@ -180,8 +180,9 @@ Every read/lint/sync/diagnostic command supports `--json` and deterministic exit
 | `rdpcraft new [path]` | Open the editor seeded with a new `.rdp` file (from corporate `DefaultTemplatePath` or `Default.rdp`) |
 | `rdpcraft sign <file.rdp> [--thumbprint <hex>] [--dry-run]` | Sign or re-sign an `.rdp` file via Windows `rdpsign.exe /v /sha256 <thumbprint>` |
 | `rdpcraft sync [--dir <path>]... [--include-bound] [--dry-run] [--json]` | Headless batch sync of watched and pinned `.rdp` files against live displays (respecting signed-file & GPO rules) |
-| `rdpcraft tray [--debounce-ms <ms>] [--status\|--start\|--stop\|--autostart on\|off] [--json]` | Run the pure-Win32 system-tray watcher (`WM_DISPLAYCHANGE` + wake debounce, default `2000 ms`, zero idle WebView2), or inspect/start/stop it and toggle `HKCU\...\Run` sign-in startup (honoring GPO `TrayAutoStart`) |
-| `rdpcraft sessions [--json]` | Inspect active full-desktop `mstsc.exe` (`TscShellContainerClass`) windows and check whether any drifted off their pinned monitors |
+| `rdpcraft tray [--debounce-ms <ms>] [--status\|--start\|--stop\|--autostart on\|off\|--hotkeys on\|off] [--json]` | Run the pure-Win32 system-tray watcher (`WM_DISPLAYCHANGE` + wake debounce, default `2000 ms`, zero idle WebView2), manage sign-in startup, toggle global RDP move hotkeys (`Ctrl+Alt+Shift+Left/Right`), or move active sessions from the tray menu |
+| `rdpcraft sessions [--json]` | Inspect active full-desktop `mstsc.exe` (`TscShellContainerClass`) windows, fullscreen/multi-span status, and whether any drifted off their pinned monitors |
+| `rdpcraft move [--next\|--prev\|--monitor <id>] [--hwnd <id>] [--match <text>] [--active-only] [--reconnect] [--dry-run] [--json]` | Dynamically move an open fullscreen or windowed `mstsc.exe` session to another physical monitor without disconnecting (re-engaging fullscreen & Dynamic Resolution cleanly; `--reconnect` seamlessly takes over multi-monitor spans) |
 | `rdpcraft reanchor [--multi-monitor] [--dry-run] [--json]` | Snap drifted single-monitor RDP windows back (or pass `--multi-monitor` to seamlessly reconnect drifted multi-monitor sessions) |
 | `rdpcraft shell-menu status [--json]` | Inspect Win11 top-level MSIX/Sparse and classic `HKCU`/`HKLM` context menu status |
 | `rdpcraft shell-menu install [--mode sparse\|classic] [--dev-mode\|--self-sign\|--cert-thumbprint <hex>] [--scope user\|machine] [--dry-run] [--json]` | Register the Win11 top-level or classic `.rdp` context menu |
@@ -200,6 +201,10 @@ Every read/lint/sync/diagnostic command supports `--json` and deterministic exit
 - `I` — Flash translucent **Identify Monitors** overlays on all physical displays
 - `Esc` — Close open drawers or modals
 
+### Global Tray Watcher Hotkeys (Optional)
+
+- `Ctrl+Alt+Shift+Left` / `Ctrl+Alt+Shift+Right` — Throw the active fullscreen or windowed `mstsc.exe` session to the previous/next physical monitor (enabled while the Tray Watcher is running; toggleable from the Tray menu, Tray Watcher modal, or `rdpcraft tray --hotkeys off`, and automatically disabled when GPO `DisableLiveWindowMove=1` is set)
+
 ---
 
 ## BYO-Agent Setup & GPO Rollout Prompt (Optional, 100% Local Clipboard)
@@ -210,7 +215,7 @@ RdpCraft embeds zero cloud AI SDKs, zero API keys, and makes zero outbound netwo
   <summary>Copy setup &amp; Enterprise GPO rollout prompt for your own AI assistant (BYO-Agent)</summary>
 
 ```text
-You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.8), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
+You are helping me plan and verify a Windows deployment of `RdpCraft` (v0.1.9), a local Rust `.rdp` editor, drift-proof monitor anchor, Win11 context menu, and GPO-managed launcher.
 
 Security & safety rules:
 - Never ask for real passwords, internal hostnames, private LAN IPs, usernames, or private signing keys; use RFC 5737 placeholders (`192.0.2.x`, `host-1.example.invalid`) and cert-store thumbprint placeholders (`<SHA256_THUMBPRINT>`).
@@ -259,7 +264,7 @@ cargo build --workspace --release --locked
 
 # Build WiX MSI and validate Windows Installer ICEs
 .\packaging\wix\Build-Msi.ps1
-wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.8-x64.msi
+wix --acceptEula wix7 msi validate .\target\msi\RdpCraft-0.1.9-x64.msi
 
 # Build Full and Sparse MSIX packages
 .\packaging\msix\Build-Msix.ps1 -Mode Full

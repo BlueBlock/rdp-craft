@@ -31,7 +31,8 @@ use rdpcraft_win::shell_menu::{
     shell_menu_status, uninstall_shell_menu,
 };
 use rdpcraft_win::tray::{
-    set_tray_autostart, start_tray_background, stop_tray_background, tray_status,
+    set_tray_autostart, set_tray_move_hotkeys, start_tray_background, stop_tray_background,
+    tray_status,
 };
 use rdpcraft_win::update::{
     UpdateRelaunchOptions, check_for_updates, install_update_with_options, open_release_url,
@@ -496,7 +497,7 @@ fn handle_ipc_request(
 
     if matches!(
         req.action.as_str(),
-        "tray_status" | "tray_start" | "tray_stop" | "tray_set_autostart"
+        "tray_status" | "tray_start" | "tray_stop" | "tray_set_autostart" | "tray_set_hotkeys"
     ) {
         spawn_tray_task(req.action, req.payload, req.id, proxy.clone());
         return None;
@@ -581,6 +582,14 @@ fn spawn_tray_task(
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 set_tray_autostart(enabled)
+                    .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
+            }
+            "tray_set_hotkeys" => {
+                let enabled = payload
+                    .get("enabled")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                set_tray_move_hotkeys(enabled)
                     .and_then(|st| serde_json::to_value(st).map_err(|e| e.to_string()))
             }
             _ => Err("unsupported tray action".to_owned()),

@@ -555,6 +555,142 @@ fn apply_fallback(rule: FallbackRule, live: &[DisplayInfo]) -> Vec<&DisplayInfo>
     }
 }
 
+/// Target display selection for live RDP session moves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MoveTarget {
+    /// Cycle to the next physical display to the right (wrapping around left-to-right).
+    Next,
+    /// Cycle to the previous physical display to the left (wrapping around left-to-right).
+    Prev,
+    /// Jump directly to a specific zero-based `mstsc /l` monitor ID.
+    MonitorId(u32),
+}
+
+/// Sort active displays in natural physical left-to-right, top-to-bottom order.
+pub fn ordered_displays_spatial(displays: &[DisplayInfo]) -> Vec<&DisplayInfo> {
+    let mut sorted: Vec<&DisplayInfo> = displays.iter().collect();
+    sorted.sort_by_key(|d| (d.bounds.left, d.bounds.top, d.mstsc_id));
+    sorted
+}
+
+/// Resolve the target display for a live session move given the session's current display.
+pub fn select_target_display(
+    displays: &[DisplayInfo],
+    current_mstsc_id: Option<u32>,
+    target: MoveTarget,
+) -> Result<&DisplayInfo, String> {
+    if displays.is_empty() {
+        return Err("No active Windows displays detected.".to_owned());
+    }
+
+    match target {
+        MoveTarget::MonitorId(id) => displays.iter().find(|d| d.mstsc_id == id).ok_or_else(|| {
+            let valid: Vec<String> = ordered_displays_spatial(displays)
+                .iter()
+                .map(|d| format!("{} ({})", d.mstsc_id, d.friendly_name))
+                .collect();
+            format!(
+                "Display mstsc_id={id} not found. Active displays: {}",
+                valid.join(", ")
+            )
+        }),
+        MoveTarget::Next | MoveTarget::Prev => {
+            if displays.len() < 2 {
+                return Err(
+                    "Only 1 active display detected; connect 2+ displays to move sessions between monitors."
+                        .to_owned(),
+                );
+            }
+            let ordered = ordered_displays_spatial(displays);
+            let len = ordered.len();
+            let cur_idx = current_mstsc_id
+                .and_then(|cur| ordered.iter().position(|d| d.mstsc_id == cur));
+            let next_idx = match (cur_idx, target) {
+                (Some(idx), MoveTarget::Next) => (idx + 1) % len,
+                (Some(idx), MoveTarget::Prev) => (idx + len - 1) % len,
+                (None, MoveTarget::Next) => 0,
+                (None, MoveTarget::Prev) => len - 1,
+                (_, MoveTarget::MonitorId(_)) => unreachable!(),
+            };
+            Ok(ordered[next_idx])
+        }
+    }
+}
+
+/// Return `mstsc_id`s of displays significantly overlapped by `rect`.
+///
+/// Requires at least a `32x32` pixel intersection so Windows 11's 7–16 px DWM invisible resize
+/// border on a maximized single-monitor window never produces a false multi-monitor overlap.
+/// Falls back to the single largest-overlap display for tiny windows.
+pub fn significant_overlapping_mstsc_ids(rect: &Rect, live: &[DisplayInfo]) -> Vec<u32> {
+    const MIN_OVERLAP_PX: i32 = 32;
+
+    let mut ids = Vec::new();
+    let mut best_fallback: Option<(i64, u32)> = None;
+
+    for d in live {
+        let ow = (rect.right.min(d.bounds.right) - rect.left.max(d.bounds.left)).max(0);
+        let oh = (rect.bottom.min(d.bounds.bottom) - rect.top.max(d.bounds.top)).max(0);
+        if ow >= MIN_OVERLAP_PX && oh >= MIN_OVERLAP_PX {
+            ids.push(d.mstsc_id);
+        } else if ow > 0 && oh > 0 {
+            let area = i64::from(ow) * i64::from(oh);
+            if best_fallback.is_none_or(|(best_area, _)| area > best_area) {
+                best_fallback = Some((area, d.mstsc_id));
+            }
+        }
+    }
+
+    if ids.is_empty()
+        && let Some((_, id)) = best_fallback
+    {
+        ids.push(id);
+    }
+    ids
+}
+
+/// True if `rect` covers the entire physical bounds of `display` within a ±4 px DPI tolerance.
+pub fn is_rect_covering_display(rect: &Rect, display: &DisplayInfo) -> bool {
+    const TOLERANCE_PX: i32 = 4;
+    rect.left <= display.bounds.left + TOLERANCE_PX
+        && rect.top <= display.bounds.top + TOLERANCE_PX
+        && rect.right >= display.bounds.right - TOLERANCE_PX
+        && rect.bottom >= display.bounds.bottom - TOLERANCE_PX
+}
+
+/// Compute a safe, centered windowed rectangle squarely inside `target_work_area`.
+///
+/// When `inset_for_restore` is `true` (used during fullscreen-exit -> move -> re-fullscreen
+/// transitions), ensures at least a 48 px margin around the window so it never straddles an
+/// adjacent monitor edge across mismatched resolutions or DPI scales.
+pub fn compute_windowed_rect_on_display(
+    current: &Rect,
+    target_work_area: &Rect,
+    inset_for_restore: bool,
+) -> Rect {
+    let work_w = target_work_area.width().max(320);
+    let work_h = target_work_area.height().max(240);
+    let margin = if inset_for_restore { 96 } else { 0 };
+    let max_w = (work_w - margin).max(work_w.min(480));
+    let max_h = (work_h - margin).max(work_h.min(320));
+
+    let desired_w = if inset_for_restore {
+        (work_w * 4 / 5).clamp(work_w.min(480), max_w)
+    } else {
+        current.width().clamp(work_w.min(480), max_w)
+    };
+    let desired_h = if inset_for_restore {
+        (work_h * 4 / 5).clamp(work_h.min(320), max_h)
+    } else {
+        current.height().clamp(work_h.min(320), max_h)
+    };
+
+    let left = target_work_area.left + (work_w - desired_w) / 2;
+    let top = target_work_area.top + (work_h - desired_h) / 2;
+    Rect::new(left, top, left + desired_w, top + desired_h)
+}
+
 /// Parse a comma-separated `selectedmonitors:s:` string into zero-based monitor IDs.
 pub fn parse_selected_monitors(raw: &str) -> Result<Vec<u32>, String> {
     let mut ids = Vec::new();
@@ -662,5 +798,68 @@ mod tests {
 
         let offscreen = WinPosStr::parse("0,1,4000,100,5200,900").unwrap();
         assert!(!offscreen.is_visible_on(&[d0]));
+    }
+
+    #[test]
+    fn spatial_cycling_respects_physical_left_to_right_order_and_wraps() {
+        // Primary monitor (id=0) sits in the middle; id=2 is on the left (x=-2560); id=1 is on the right.
+        let d0 = mk_display(0, 0, 0, 2560, 1440, 100, "mid");
+        let d1 = mk_display(1, 2560, 0, 1920, 1080, 100, "right");
+        let d2 = mk_display(2, -2560, 0, 2560, 1440, 125, "left");
+        let live = vec![d0, d1, d2];
+
+        let ordered_ids: Vec<u32> = ordered_displays_spatial(&live)
+            .iter()
+            .map(|d| d.mstsc_id)
+            .collect();
+        assert_eq!(ordered_ids, vec![2, 0, 1]);
+
+        assert_eq!(select_target_display(&live, Some(2), MoveTarget::Next).unwrap().mstsc_id, 0);
+        assert_eq!(select_target_display(&live, Some(0), MoveTarget::Next).unwrap().mstsc_id, 1);
+        assert_eq!(select_target_display(&live, Some(1), MoveTarget::Next).unwrap().mstsc_id, 2);
+        assert_eq!(select_target_display(&live, Some(2), MoveTarget::Prev).unwrap().mstsc_id, 1);
+        assert_eq!(select_target_display(&live, Some(0), MoveTarget::Prev).unwrap().mstsc_id, 2);
+        assert_eq!(select_target_display(&live, Some(0), MoveTarget::MonitorId(1)).unwrap().mstsc_id, 1);
+        assert!(select_target_display(&live, Some(0), MoveTarget::MonitorId(9)).is_err());
+    }
+
+    #[test]
+    fn single_monitor_cycling_returns_clear_error() {
+        let live = vec![mk_display(0, 0, 0, 1920, 1080, 100, "only")];
+        assert!(select_target_display(&live, Some(0), MoveTarget::Next).is_err());
+        assert!(select_target_display(&live, Some(0), MoveTarget::Prev).is_err());
+        assert_eq!(select_target_display(&live, Some(0), MoveTarget::MonitorId(0)).unwrap().mstsc_id, 0);
+    }
+
+    #[test]
+    fn significant_overlap_ignores_dwm_invisible_border_overhang() {
+        let d0 = mk_display(0, 0, 0, 1920, 1080, 100, "left");
+        let d1 = mk_display(1, 1920, 0, 2560, 1440, 100, "right");
+        let live = vec![d0.clone(), d1.clone()];
+
+        // Maximized window on d0 with 8px DWM invisible border spilling into d1 (1920..1928)
+        let maximized_d0 = Rect::new(-8, -8, 1928, 1048);
+        assert_eq!(significant_overlapping_mstsc_ids(&maximized_d0, &live), vec![0]);
+
+        // True multi-monitor span across both displays
+        let spanned = Rect::new(0, 0, 4480, 1080);
+        assert_eq!(significant_overlapping_mstsc_ids(&spanned, &live), vec![0, 1]);
+
+        // Fullscreen coverage check with ±4px tolerance
+        assert!(is_rect_covering_display(&Rect::new(0, 0, 1920, 1080), &d0));
+        assert!(is_rect_covering_display(&Rect::new(2, 2, 1918, 1078), &d0));
+        assert!(!is_rect_covering_display(&Rect::new(0, 0, 1920, 1040), &d0));
+    }
+
+    #[test]
+    fn windowed_rect_centers_cleanly_inside_smaller_or_portrait_monitor() {
+        let huge_src = Rect::new(0, 0, 3840, 2160);
+        let portrait_work = Rect::new(2560, 0, 2560 + 1080, 1880);
+
+        let restored = compute_windowed_rect_on_display(&huge_src, &portrait_work, true);
+        assert!(restored.left >= portrait_work.left + 40);
+        assert!(restored.right <= portrait_work.right - 40);
+        assert!(restored.top >= portrait_work.top + 40);
+        assert!(restored.bottom <= portrait_work.bottom - 40);
     }
 }

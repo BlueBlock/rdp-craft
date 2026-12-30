@@ -625,18 +625,22 @@
     const pill = document.getElementById("tray-status-pill");
     const runEl = document.getElementById("tray-running-val");
     const autoEl = document.getElementById("tray-autostart-val");
+    const hkEl = document.getElementById("tray-hotkeys-val");
     const watchEl = document.getElementById("tray-watched-val");
     const runBtn = document.getElementById("btn-tray-toggle-run");
     const autoBtn = document.getElementById("btn-tray-toggle-autostart");
+    const hkBtn = document.getElementById("btn-tray-toggle-hotkeys");
 
     runBtn.disabled = trayBusy;
     autoBtn.disabled = trayBusy;
+    hkBtn.disabled = trayBusy;
 
     if (!trayStatus) {
       pill.textContent = trayBusy ? "Checking…" : "Not Checked";
       pill.className = "pill pill-neutral";
       runEl.textContent = "—";
       autoEl.textContent = "—";
+      hkEl.textContent = "—";
       watchEl.textContent = "—";
       return;
     }
@@ -660,6 +664,25 @@
     autoEl.textContent = `${autoOn ? "Enabled" : "Disabled"}${locked ? " (GPO Locked)" : ""}`;
     autoBtn.textContent = autoOn ? "Disable Start at Sign-In" : "Enable Start at Sign-In";
     autoBtn.disabled = trayBusy || locked;
+
+    const moveBlocked = Boolean(trayStatus.live_window_move_blocked_by_gpo);
+    const hkOn = !moveBlocked && Boolean(trayStatus.move_hotkeys_enabled);
+    const hkReg = Boolean(trayStatus.move_hotkeys_registered);
+    if (moveBlocked) {
+      hkEl.textContent = "Blocked by GPO";
+    } else if (hkOn) {
+      if (trayStatus.running) {
+        hkEl.textContent = hkReg
+          ? "Active (Ctrl+Alt+Shift+←/→)"
+          : "Enabled (Shortcut conflict)";
+      } else {
+        hkEl.textContent = "Enabled (starts with Tray)";
+      }
+    } else {
+      hkEl.textContent = "Disabled";
+    }
+    hkBtn.textContent = hkOn ? "Disable Move Hotkeys" : "Enable Move Hotkeys";
+    hkBtn.disabled = trayBusy || moveBlocked;
 
     const dirs = Array.isArray(trayStatus.watched_directories) ? trayStatus.watched_directories : [];
     watchEl.textContent = dirs.length > 0 ? `${dirs.length} folder${dirs.length === 1 ? "" : "s"}` : "Pinned files only";
@@ -692,6 +715,10 @@
         msgEl.textContent = payload.enabled
           ? "Enabled RdpCraft Tray Watcher at Windows sign-in (HKCU\\...\\Run)."
           : "Disabled RdpCraft Tray Watcher at Windows sign-in.";
+      } else if (action === "tray_set_hotkeys") {
+        msgEl.textContent = payload.enabled
+          ? "Enabled global RDP move hotkeys (Ctrl+Alt+Shift+Left / Right)."
+          : "Disabled global RDP move hotkeys.";
       }
       showToast(msgEl.textContent, "ok");
     } catch (err) {
@@ -1656,6 +1683,10 @@
       const autoOn = Boolean(trayStatus && trayStatus.autostart_registered);
       runTrayAction("tray_set_autostart", { enabled: !autoOn });
     });
+    document.getElementById("btn-tray-toggle-hotkeys").addEventListener("click", () => {
+      const hkOn = Boolean(trayStatus && trayStatus.move_hotkeys_enabled);
+      runTrayAction("tray_set_hotkeys", { enabled: !hkOn });
+    });
     document.getElementById("btn-open-shell-menu").addEventListener("click", () => {
       document.getElementById("shell-menu-status-msg").textContent = "";
       document.getElementById("shell-menu-modal").classList.remove("hidden");
@@ -2067,16 +2098,69 @@
       };
     }
     if (action === "tray_status") {
-      return { running: false, autostart_registered: false, gpo_locked: false, watched_directories: [] };
+      return {
+        running: false,
+        autostart_registered: false,
+        gpo_locked: false,
+        move_hotkeys_enabled: true,
+        move_hotkeys_registered: false,
+        live_window_move_blocked_by_gpo: false,
+        move_hotkeys_shortcut: "Ctrl+Alt+Shift+Left / Right",
+        watched_directories: [],
+      };
     }
     if (action === "tray_start") {
-      return { running: true, autostart_registered: Boolean(trayStatus?.autostart_registered), gpo_locked: false, watched_directories: [] };
+      const hkOn = trayStatus ? Boolean(trayStatus.move_hotkeys_enabled) : true;
+      return {
+        running: true,
+        autostart_registered: Boolean(trayStatus?.autostart_registered),
+        gpo_locked: false,
+        move_hotkeys_enabled: hkOn,
+        move_hotkeys_registered: hkOn,
+        live_window_move_blocked_by_gpo: false,
+        move_hotkeys_shortcut: "Ctrl+Alt+Shift+Left / Right",
+        watched_directories: [],
+      };
     }
     if (action === "tray_stop") {
-      return { running: false, autostart_registered: Boolean(trayStatus?.autostart_registered), gpo_locked: false, watched_directories: [] };
+      return {
+        running: false,
+        autostart_registered: Boolean(trayStatus?.autostart_registered),
+        gpo_locked: false,
+        move_hotkeys_enabled: trayStatus ? Boolean(trayStatus.move_hotkeys_enabled) : true,
+        move_hotkeys_registered: false,
+        live_window_move_blocked_by_gpo: false,
+        move_hotkeys_shortcut: "Ctrl+Alt+Shift+Left / Right",
+        watched_directories: [],
+      };
     }
     if (action === "tray_set_autostart") {
-      return { running: Boolean(trayStatus?.running), autostart_registered: Boolean(payload?.enabled), gpo_locked: false, watched_directories: [] };
+      const hkOn = trayStatus ? Boolean(trayStatus.move_hotkeys_enabled) : true;
+      const running = Boolean(trayStatus?.running);
+      return {
+        running,
+        autostart_registered: Boolean(payload?.enabled),
+        gpo_locked: false,
+        move_hotkeys_enabled: hkOn,
+        move_hotkeys_registered: running && hkOn,
+        live_window_move_blocked_by_gpo: false,
+        move_hotkeys_shortcut: "Ctrl+Alt+Shift+Left / Right",
+        watched_directories: [],
+      };
+    }
+    if (action === "tray_set_hotkeys") {
+      const hkOn = Boolean(payload?.enabled);
+      const running = Boolean(trayStatus?.running);
+      return {
+        running,
+        autostart_registered: Boolean(trayStatus?.autostart_registered),
+        gpo_locked: false,
+        move_hotkeys_enabled: hkOn,
+        move_hotkeys_registered: running && hkOn,
+        live_window_move_blocked_by_gpo: false,
+        move_hotkeys_shortcut: "Ctrl+Alt+Shift+Left / Right",
+        watched_directories: [],
+      };
     }
     if (action === "list_connections") {
       return [

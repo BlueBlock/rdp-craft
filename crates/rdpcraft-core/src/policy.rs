@@ -76,6 +76,10 @@ pub struct PolicyLayer {
     pub disable_self_update: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_feed_url: Option<String>,
+    /// User preference (default `true` unless `DisableLiveWindowMove=1`): register global tray
+    /// move hotkeys (`Ctrl+Alt+Shift+Left` / `Right`) to throw an active RDP session across monitors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_hotkeys_enabled: Option<bool>,
 }
 
 /// Resolved effective policy with full provenance for `rdpcraft policy --json` and UI lock badges.
