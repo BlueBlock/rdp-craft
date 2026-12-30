@@ -312,6 +312,7 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
         }
     };
 
+    rdpcraft_win::set_process_app_user_model_id();
     let html = build_bundled_html();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();

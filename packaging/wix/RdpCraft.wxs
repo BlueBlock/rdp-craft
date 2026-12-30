@@ -14,7 +14,7 @@
         Manufacturer="BlueBlock" />
 
     <MajorUpgrade
-        Schedule="afterInstallInitialize"
+        Schedule="afterInstallExecute"
         DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
 
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -29,7 +29,9 @@
       <Directory Id="INSTALLFOLDER" Name="RdpCraft" />
     </StandardDirectory>
 
-    <StandardDirectory Id="ProgramMenuFolder" />
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="RdpCraftProgramMenuFolder" Name="RdpCraft" />
+    </StandardDirectory>
 
     <Feature Id="MainFeature" Title="RdpCraft" Level="1">
       <ComponentGroupRef Id="ProductBinaries" />
@@ -40,16 +42,7 @@
   <Fragment>
     <ComponentGroup Id="ProductBinaries" Directory="INSTALLFOLDER">
       <Component Id="RdpCraftExeComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4101">
-        <File Id="RdpCraftExe" Source="$(var.StageDir)\rdpcraft.exe" KeyPath="yes">
-          <Shortcut
-              Id="RdpCraftStartMenuShortcut"
-              Directory="ProgramMenuFolder"
-              Name="RdpCraft"
-              Description="Windows .rdp file editor, drift-proof monitor anchor, and Enterprise GPO launcher"
-              WorkingDirectory="INSTALLFOLDER"
-              Icon="RdpCraft.exe"
-              Advertise="yes" />
-        </File>
+        <File Id="RdpCraftExe" Source="$(var.StageDir)\rdpcraft.exe" KeyPath="yes" />
       </Component>
 
       <Component Id="RdpCraftComComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4102">
@@ -68,6 +61,32 @@
 
   <Fragment>
     <ComponentGroup Id="SystemIntegration" Directory="INSTALLFOLDER">
+      <!-- Non-advertised Start Menu shortcut with stable AppUserModelID so Windows 11 Start Menu
+           and Taskbar pins stay intact across major upgrades instead of resetting to Recently Added -->
+      <Component
+          Id="StartMenuShortcutComponent"
+          Directory="RdpCraftProgramMenuFolder"
+          Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4203"
+          NeverOverwrite="yes">
+        <Shortcut
+            Id="RdpCraftStartMenuShortcut"
+            Name="RdpCraft"
+            Description="Windows .rdp file editor, drift-proof monitor anchor, and Enterprise GPO launcher"
+            Target="[INSTALLFOLDER]rdpcraft.exe"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="RdpCraft.exe">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="BlueBlock.RdpCraft" />
+        </Shortcut>
+        <RemoveFolder Id="RemoveRdpCraftProgramMenuFolder" On="uninstall" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\RdpCraft"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+
       <!-- Cleanly append install dir to machine PATH and remove on uninstall -->
       <Component Id="MachinePathComponent" Guid="8E51A402-7B1D-4C3E-9A11-2D6F8B3E4201">
         <RegistryValue
