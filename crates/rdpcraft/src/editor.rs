@@ -32,6 +32,9 @@ use rdpcraft_win::shell_menu::{
     MenuScope, SparseInstallOptions, default_sparse_stage_dir, install_sparse_menu,
     shell_menu_status, uninstall_shell_menu,
 };
+use rdpcraft_win::single_instance::{
+    EditorSingletonGuard, acquire_editor_singleton, focus_existing_hwnd, try_focus_existing_editor,
+};
 use rdpcraft_win::tray::{
     set_tray_autostart, set_tray_move_hotkeys, start_tray_background, stop_tray_background,
     tray_status,
@@ -63,6 +66,7 @@ enum UserEvent {
     IpcMessage(String),
     IpcResponse(String),
     SetTitle(String),
+    ActivateAndOpen(Option<String>),
     ExitForUpdate,
 }
 
@@ -312,76 +316,50 @@ impl EditorSession {
     }
 }
 
-/// Launch the native on-demand `WebView2` editor window.
-pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
+/// Launch the native on-demand `WebView2` editor window (focusing/reusing an existing editor
+/// instance unless `allow_new_window` is `true`).
+pub fn run_editor(initial_path: Option<PathBuf>, allow_new_window: bool) -> i32 {
+    let mut singleton_guard =
+        match acquire_or_handoff_editor(initial_path.as_deref(), allow_new_window) {
+            EditorStartAction::HandedOff => return 0,
+            EditorStartAction::Proceed(guard) => guard,
+        };
+
     let mut session = match EditorSession::open(initial_path) {
         Ok(s) => s,
         Err(err) => {
-            report_startup_error(&EffectivePolicy::default(), &format!("Failed to open editor: {err}"));
+            report_startup_error(
+                &EffectivePolicy::default(),
+                &format!("Failed to open editor: {err}"),
+            );
             return 2;
         }
     };
 
     rdpcraft_win::set_process_app_user_model_id();
-    let html = build_bundled_html();
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
     let async_proxy = event_loop.create_proxy();
+    let ipc_proxy = event_loop.create_proxy();
 
-    let title = session.file_path.as_ref().map_or_else(
-        || "RdpCraft — New .rdp File".to_owned(),
-        |p| format!("RdpCraft — {}", p.file_name().unwrap_or_default().to_string_lossy()),
-    );
-
-    let restored_placement = load_resolved_editor_window_placement(&session.displays);
-    let restored_maximized = restored_placement.as_ref().is_some_and(|p| p.maximized);
-
-    let window = match WindowBuilder::new()
-        .with_title(title)
-        .with_inner_size(LogicalSize::new(1240.0, 820.0))
-        .with_min_inner_size(LogicalSize::new(760.0, 560.0))
-        .with_visible(!cfg!(windows))
-        .build(&event_loop)
-    {
-        Ok(w) => w,
-        Err(err) => {
-            report_startup_error(&session.policy, &format!("Failed to create editor window: {err}"));
-            return 2;
-        }
-    };
-
-    let hwnd_raw = window_hwnd(&window);
-    if hwnd_raw != 0 {
-        apply_win11_window_chrome(hwnd_raw, true);
-        apply_window_icon(hwnd_raw);
-        if let Some(ref placement) = restored_placement {
-            let _ = apply_hwnd_window_placement(hwnd_raw, placement);
-        }
+    if let Some(ref mut guard) = singleton_guard {
+        let _ = guard.register_ipc_receiver(move |open_path| {
+            let _ = ipc_proxy.send_event(UserEvent::ActivateAndOpen(open_path));
+        });
     }
 
-    // Store WebView2 user data under %LOCALAPPDATA%\RdpCraft\WebView2 so launching from read-only
-    // C:\Program Files\RdpCraft never fails with E_ACCESSDENIED (0x80070005).
+    let Some((window, hwnd_raw, restored_maximized)) = build_editor_window(&session, &event_loop)
+    else {
+        return 2;
+    };
+
     let Some(mut web_context) = init_webview_context(&session.policy) else {
         return 2;
     };
 
-    let webview = match WebViewBuilder::new_with_web_context(&mut web_context)
-        .with_html(html)
-        .with_ipc_handler(move |req| {
-            let _ = proxy.send_event(UserEvent::IpcMessage(req.into_body()));
-        })
-        .build(&window)
-    {
-        Ok(wv) => wv,
-        Err(err) => {
-            report_startup_error(
-                &session.policy,
-                &format!(
-                    "Failed to initialize Microsoft Edge WebView2 Runtime: {err}\n\nCheck `rdpcraft doctor` and ensure Microsoft Edge WebView2 Runtime is installed."
-                ),
-            );
-            return 2;
-        }
+    let Some(webview) = build_editor_webview(&session.policy, &mut web_context, &window, proxy)
+    else {
+        return 2;
     };
 
     if hwnd_raw != 0 {
@@ -389,6 +367,9 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     }
 
     let mut saved_window_state = false;
+    let mut ui_ready = false;
+    let mut pending_external_open: Option<String> = None;
+
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -399,10 +380,22 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
             }
             | Event::UserEvent(UserEvent::ExitForUpdate) => {
                 persist_window_state_once(hwnd_raw, &mut saved_window_state);
+                let _ = singleton_guard.take();
                 *control_flow = ControlFlow::Exit;
             }
             Event::LoopDestroyed => {
                 persist_window_state_once(hwnd_raw, &mut saved_window_state);
+                let _ = singleton_guard.take();
+            }
+            Event::UserEvent(UserEvent::ActivateAndOpen(opt_path)) => {
+                focus_existing_hwnd(hwnd_raw);
+                if let Some(path_str) = opt_path {
+                    if ui_ready {
+                        dispatch_external_open(&webview, &path_str);
+                    } else {
+                        pending_external_open = Some(path_str);
+                    }
+                }
             }
             Event::UserEvent(UserEvent::IpcMessage(raw)) => {
                 if let Some(response) =
@@ -411,6 +404,15 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
                 {
                     let script = format!("window.__rdpcraftReceive({json_str});");
                     let _ = webview.evaluate_script(&script);
+                }
+                if !ui_ready
+                    && serde_json::from_str::<IpcRequest>(&raw)
+                        .is_ok_and(|req| req.action == "init")
+                {
+                    ui_ready = true;
+                    if let Some(path_str) = pending_external_open.take() {
+                        dispatch_external_open(&webview, &path_str);
+                    }
                 }
             }
             Event::UserEvent(UserEvent::IpcResponse(json_str)) => {
@@ -423,6 +425,106 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
             _ => {}
         }
     });
+}
+
+fn build_editor_window(
+    session: &EditorSession,
+    event_loop: &tao::event_loop::EventLoop<UserEvent>,
+) -> Option<(tao::window::Window, isize, bool)> {
+    let title = session.file_path.as_ref().map_or_else(
+        || "RdpCraft — New .rdp File".to_owned(),
+        |p| {
+            format!(
+                "RdpCraft — {}",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            )
+        },
+    );
+
+    let restored_placement = load_resolved_editor_window_placement(&session.displays);
+    let restored_maximized = restored_placement.as_ref().is_some_and(|p| p.maximized);
+
+    let window = match WindowBuilder::new()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1240.0, 820.0))
+        .with_min_inner_size(LogicalSize::new(760.0, 560.0))
+        .with_visible(!cfg!(windows))
+        .build(event_loop)
+    {
+        Ok(w) => w,
+        Err(err) => {
+            report_startup_error(
+                &session.policy,
+                &format!("Failed to create editor window: {err}"),
+            );
+            return None;
+        }
+    };
+
+    let hwnd_raw = window_hwnd(&window);
+    if hwnd_raw != 0 {
+        apply_win11_window_chrome(hwnd_raw, true);
+        apply_window_icon(hwnd_raw);
+        if let Some(ref placement) = restored_placement {
+            let _ = apply_hwnd_window_placement(hwnd_raw, placement);
+        }
+    }
+    Some((window, hwnd_raw, restored_maximized))
+}
+
+fn build_editor_webview(
+    policy: &EffectivePolicy,
+    web_context: &mut WebContext,
+    window: &tao::window::Window,
+    proxy: tao::event_loop::EventLoopProxy<UserEvent>,
+) -> Option<wry::WebView> {
+    match WebViewBuilder::new_with_web_context(web_context)
+        .with_html(build_bundled_html())
+        .with_ipc_handler(move |req| {
+            let _ = proxy.send_event(UserEvent::IpcMessage(req.into_body()));
+        })
+        .build(window)
+    {
+        Ok(wv) => Some(wv),
+        Err(err) => {
+            report_startup_error(
+                policy,
+                &format!(
+                    "Failed to initialize Microsoft Edge WebView2 Runtime: {err}\n\nCheck `rdpcraft doctor` and ensure Microsoft Edge WebView2 Runtime is installed."
+                ),
+            );
+            None
+        }
+    }
+}
+
+fn dispatch_external_open(webview: &wry::WebView, path_str: &str) {
+    if let Ok(encoded) = serde_json::to_string(path_str) {
+        let script =
+            format!("if (window.__rdpcraftExternalOpen) window.__rdpcraftExternalOpen({encoded});");
+        let _ = webview.evaluate_script(&script);
+    }
+}
+
+enum EditorStartAction {
+    HandedOff,
+    Proceed(Option<EditorSingletonGuard>),
+}
+
+fn acquire_or_handoff_editor(
+    initial_path: Option<&Path>,
+    allow_new_window: bool,
+) -> EditorStartAction {
+    if allow_new_window {
+        return EditorStartAction::Proceed(None);
+    }
+    if let Some(guard) = acquire_editor_singleton() {
+        return EditorStartAction::Proceed(Some(guard));
+    }
+    if try_focus_existing_editor(initial_path) {
+        return EditorStartAction::HandedOff;
+    }
+    EditorStartAction::Proceed(None)
 }
 
 fn init_webview_context(policy: &EffectivePolicy) -> Option<WebContext> {

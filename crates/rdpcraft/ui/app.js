@@ -124,6 +124,19 @@
     }
   };
 
+  window.__rdpcraftExternalOpen = (path) => {
+    if (!path || typeof path !== "string") return;
+    if (isDirty) {
+      const curName = (state && state.file_name) || "current file";
+      const nextName = path.split(/[\\/]/).pop() || path;
+      if (!window.confirm(`You have unsaved changes in ${curName}. Discard them and open ${nextName}?`)) {
+        return;
+      }
+    }
+    document.querySelectorAll(".drawer, .modal-backdrop").forEach((el) => el.classList.add("hidden"));
+    openConnectionPath(path);
+  };
+
   function callHost(action, payload = {}) {
     if (!isNativeHost) {
       return mockHostCall(action, payload);

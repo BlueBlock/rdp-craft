@@ -16,6 +16,7 @@ pub mod msix_native;
 pub mod paths;
 pub mod process;
 pub mod shell_menu;
+pub mod single_instance;
 pub mod sync;
 pub mod tray;
 pub mod update;

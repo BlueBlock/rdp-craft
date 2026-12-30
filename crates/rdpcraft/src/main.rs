@@ -101,11 +101,17 @@ enum Commands {
     Edit {
         /// Path to the .rdp file.
         file: PathBuf,
+        /// Open a separate editor window instead of focusing/reusing an already-open `RdpCraft` window.
+        #[arg(long)]
+        new_window: bool,
     },
     /// Open the `RdpCraft` editor seeded with a new `.rdp` file (from corporate template or `Default.rdp`).
     New {
         /// Optional target file path.
         file: Option<PathBuf>,
+        /// Open a separate editor window instead of focusing/reusing an already-open `RdpCraft` window.
+        #[arg(long)]
+        new_window: bool,
     },
     /// Sign or re-sign an `.rdp` file via Windows `rdpsign.exe`.
     Sign {
@@ -346,7 +352,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     let code = match cli.command {
-        None => editor::run_editor(None),
+        None => editor::run_editor(None, false),
         Some(Commands::Displays { json }) => cmd_displays(json),
         Some(Commands::Inspect {
             file,
@@ -364,8 +370,8 @@ fn main() -> ExitCode {
             dry_run,
             json,
         }) => cmd_launch(&file, dry_run, json),
-        Some(Commands::Edit { file }) => editor::run_editor(Some(file)),
-        Some(Commands::New { file }) => editor::run_editor(file),
+        Some(Commands::Edit { file, new_window }) => editor::run_editor(Some(file), new_window),
+        Some(Commands::New { file, new_window }) => editor::run_editor(file, new_window),
         Some(Commands::Sign {
             file,
             thumbprint,
