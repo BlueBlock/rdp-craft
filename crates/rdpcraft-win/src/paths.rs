@@ -59,6 +59,20 @@ pub fn update_cache_path() -> PathBuf {
     std::env::temp_dir().join("RdpCraft").join("update-cache.json")
 }
 
+/// Per-machine editor window position, size, and monitor placement (`%LOCALAPPDATA%\RdpCraft\window-state.json`).
+pub fn editor_window_state_path() -> PathBuf {
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.trim().is_empty()
+    {
+        return PathBuf::from(local)
+            .join("RdpCraft")
+            .join("window-state.json");
+    }
+    std::env::temp_dir()
+        .join("RdpCraft")
+        .join("window-state.json")
+}
+
 /// Writable per-user `WebView2` user-data directory (`%LOCALAPPDATA%\RdpCraft\WebView2`).
 ///
 /// Explicitly passing this to `wry::WebContext` prevents `Edge WebView2` from attempting to

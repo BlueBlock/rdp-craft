@@ -37,6 +37,10 @@ use rdpcraft_win::tray::{
 use rdpcraft_win::update::{
     UpdateRelaunchOptions, check_for_updates, install_update_with_options, open_release_url,
 };
+use rdpcraft_win::window_state::{
+    apply_hwnd_window_placement, capture_and_save_editor_window_state,
+    load_resolved_editor_window_placement, show_hwnd_window,
+};
 use serde::{Deserialize, Serialize};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
@@ -323,10 +327,14 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
         |p| format!("RdpCraft — {}", p.file_name().unwrap_or_default().to_string_lossy()),
     );
 
+    let restored_placement = load_resolved_editor_window_placement(&session.displays);
+    let restored_maximized = restored_placement.as_ref().is_some_and(|p| p.maximized);
+
     let window = match WindowBuilder::new()
         .with_title(title)
         .with_inner_size(LogicalSize::new(1240.0, 820.0))
         .with_min_inner_size(LogicalSize::new(760.0, 560.0))
+        .with_visible(!cfg!(windows))
         .build(&event_loop)
     {
         Ok(w) => w,
@@ -340,22 +348,16 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
     if hwnd_raw != 0 {
         apply_win11_window_chrome(hwnd_raw, true);
         apply_window_icon(hwnd_raw);
+        if let Some(ref placement) = restored_placement {
+            let _ = apply_hwnd_window_placement(hwnd_raw, placement);
+        }
     }
 
     // Store WebView2 user data under %LOCALAPPDATA%\RdpCraft\WebView2 so launching from read-only
     // C:\Program Files\RdpCraft never fails with E_ACCESSDENIED (0x80070005).
-    let wv_data_dir = webview2_data_dir();
-    if let Err(err) = fs::create_dir_all(&wv_data_dir) {
-        report_startup_error(
-            &session.policy,
-            &format!(
-                "Failed to prepare WebView2 user-data directory {}: {err}",
-                wv_data_dir.display()
-            ),
-        );
+    let Some(mut web_context) = init_webview_context(&session.policy) else {
         return 2;
-    }
-    let mut web_context = WebContext::new(Some(wv_data_dir));
+    };
 
     let webview = match WebViewBuilder::new_with_web_context(&mut web_context)
         .with_html(html)
@@ -376,6 +378,11 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
         }
     };
 
+    if hwnd_raw != 0 {
+        show_hwnd_window(hwnd_raw, restored_maximized);
+    }
+
+    let mut saved_window_state = false;
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -385,7 +392,11 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
                 ..
             }
             | Event::UserEvent(UserEvent::ExitForUpdate) => {
+                persist_window_state_once(hwnd_raw, &mut saved_window_state);
                 *control_flow = ControlFlow::Exit;
+            }
+            Event::LoopDestroyed => {
+                persist_window_state_once(hwnd_raw, &mut saved_window_state);
             }
             Event::UserEvent(UserEvent::IpcMessage(raw)) => {
                 if let Some(response) =
@@ -406,6 +417,28 @@ pub fn run_editor(initial_path: Option<PathBuf>) -> i32 {
             _ => {}
         }
     });
+}
+
+fn init_webview_context(policy: &EffectivePolicy) -> Option<WebContext> {
+    let wv_data_dir = webview2_data_dir();
+    if let Err(err) = fs::create_dir_all(&wv_data_dir) {
+        report_startup_error(
+            policy,
+            &format!(
+                "Failed to prepare WebView2 user-data directory {}: {err}",
+                wv_data_dir.display()
+            ),
+        );
+        return None;
+    }
+    Some(WebContext::new(Some(wv_data_dir)))
+}
+
+fn persist_window_state_once(hwnd_raw: isize, saved: &mut bool) {
+    if !*saved && hwnd_raw != 0 {
+        let _ = capture_and_save_editor_window_state(hwnd_raw);
+        *saved = true;
+    }
 }
 
 fn report_startup_error(policy: &EffectivePolicy, msg: &str) {

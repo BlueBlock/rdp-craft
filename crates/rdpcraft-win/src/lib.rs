@@ -19,6 +19,7 @@ pub mod shell_menu;
 pub mod sync;
 pub mod tray;
 pub mod update;
+pub mod window_state;
 pub mod windows_rdp;
 
 /// Stable Windows `AppUserModelID` matching the Start Menu shortcut's `System.AppUserModel.ID`

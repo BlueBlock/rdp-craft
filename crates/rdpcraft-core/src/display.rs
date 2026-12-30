@@ -691,6 +691,255 @@ pub fn compute_windowed_rect_on_display(
     Rect::new(left, top, left + desired_w, top + desired_h)
 }
 
+/// Persisted per-machine editor window placement anchored to physical monitor identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedWindowPlacement {
+    #[serde(default = "default_window_state_schema")]
+    pub schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_fingerprint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_device_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edid_vendor_id: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edid_product_id: Option<u16>,
+    /// Normal (restored) window rectangle in virtual screen pixels.
+    pub bounds: Rect,
+    /// Offset relative to the matched monitor's `work_area` top-left.
+    #[serde(default)]
+    pub work_area_offset_x: i32,
+    #[serde(default)]
+    pub work_area_offset_y: i32,
+    /// True if the window was maximized when closed (or minimized from maximized).
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+const fn default_window_state_schema() -> u32 {
+    1
+}
+
+/// Concrete screen rectangle & show state resolved against the current live display topology.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedWindowPlacement {
+    pub bounds: Rect,
+    pub maximized: bool,
+    pub matched_mstsc_id: Option<u32>,
+}
+
+/// Build a hardware-anchored [`SavedWindowPlacement`] from a window's restored bounds and active
+/// monitor bounds.
+///
+/// `active_bounds` may differ from `normal_bounds` when the window was maximized via Aero Snap on
+/// a different monitor than its prior restored position; in that case we anchor to the monitor
+/// currently hosting `active_bounds` while preserving the restored `width x height`.
+pub fn capture_window_placement(
+    normal_bounds: Rect,
+    active_bounds: Rect,
+    maximized: bool,
+    live: &[DisplayInfo],
+) -> SavedWindowPlacement {
+    let anchor_rect = if maximized { active_bounds } else { normal_bounds };
+    let host_display = find_display_for_rect(&anchor_rect, live);
+
+    let (stored_bounds, offset_x, offset_y) = if let Some(d) = host_display {
+        let normal_on_same = find_display_for_rect(&normal_bounds, live)
+            .is_some_and(|nd| nd.mstsc_id == d.mstsc_id);
+        if maximized && !normal_on_same {
+            // Keep restored size, centered on the monitor where the window is actually maximized.
+            let centered = compute_windowed_rect_on_display(&normal_bounds, &d.work_area, false);
+            (
+                centered,
+                centered.left - d.work_area.left,
+                centered.top - d.work_area.top,
+            )
+        } else {
+            (
+                normal_bounds,
+                normal_bounds.left - d.work_area.left,
+                normal_bounds.top - d.work_area.top,
+            )
+        }
+    } else {
+        (normal_bounds, 0, 0)
+    };
+
+    SavedWindowPlacement {
+        schema_version: 1,
+        monitor_fingerprint: host_display.map(DisplayInfo::stable_fingerprint),
+        monitor_device_path: host_display.and_then(|d| d.monitor_device_path.clone()),
+        edid_vendor_id: host_display.and_then(|d| d.edid_vendor_id),
+        edid_product_id: host_display.and_then(|d| d.edid_product_id),
+        bounds: stored_bounds,
+        work_area_offset_x: offset_x,
+        work_area_offset_y: offset_y,
+        maximized,
+    }
+}
+
+/// Resolve a [`SavedWindowPlacement`] against live displays so the window reopens on the same
+/// physical monitor (even if Windows renumbered coordinates after sleep/dock), safely clamped
+/// inside `work_area` and never off-screen if that monitor is disconnected.
+pub fn resolve_window_placement(
+    saved: &SavedWindowPlacement,
+    live: &[DisplayInfo],
+    min_width: i32,
+    min_height: i32,
+) -> Option<ResolvedWindowPlacement> {
+    if live.is_empty() {
+        return None;
+    }
+
+    let raw_w = saved.bounds.width();
+    let raw_h = saved.bounds.height();
+    if raw_w <= 0 || raw_h <= 0 || raw_w > 32_768 || raw_h > 32_768 {
+        return None;
+    }
+
+    // 1. Hardware identity match (monitorDevicePath -> EDID vendor/product -> stable fingerprint)
+    if let Some(target) = match_saved_monitor(saved, live) {
+        let clamped = clamp_rect_to_work_area(
+            target.work_area.left + saved.work_area_offset_x,
+            target.work_area.top + saved.work_area_offset_y,
+            raw_w,
+            raw_h,
+            &target.work_area,
+            min_width,
+            min_height,
+        );
+        return Some(ResolvedWindowPlacement {
+            bounds: clamped,
+            maximized: saved.maximized,
+            matched_mstsc_id: Some(target.mstsc_id),
+        });
+    }
+
+    // 2. If the saved monitor is unplugged, reuse whichever live display still significantly
+    //    overlaps the saved absolute bounds.
+    if let Some(overlap_display) = find_display_for_rect(&saved.bounds, live) {
+        let ow = (saved.bounds.right.min(overlap_display.work_area.right)
+            - saved.bounds.left.max(overlap_display.work_area.left))
+        .max(0);
+        let oh = (saved.bounds.bottom.min(overlap_display.work_area.bottom)
+            - saved.bounds.top.max(overlap_display.work_area.top))
+        .max(0);
+        if ow >= 120 && oh >= 80 {
+            let clamped = clamp_rect_to_work_area(
+                saved.bounds.left,
+                saved.bounds.top,
+                raw_w,
+                raw_h,
+                &overlap_display.work_area,
+                min_width,
+                min_height,
+            );
+            return Some(ResolvedWindowPlacement {
+                bounds: clamped,
+                maximized: saved.maximized,
+                matched_mstsc_id: Some(overlap_display.mstsc_id),
+            });
+        }
+    }
+
+    // 3. Graceful fallback: center cleanly on the primary display's work_area preserving saved size.
+    let primary = live.iter().find(|d| d.is_primary).unwrap_or(&live[0]);
+    let w = clamp_dim(raw_w, min_width, primary.work_area.width());
+    let h = clamp_dim(raw_h, min_height, primary.work_area.height());
+    let left = primary.work_area.left + (primary.work_area.width() - w) / 2;
+    let top = primary.work_area.top + (primary.work_area.height() - h) / 2;
+    Some(ResolvedWindowPlacement {
+        bounds: Rect::new(left, top, left + w, top + h),
+        maximized: saved.maximized,
+        matched_mstsc_id: Some(primary.mstsc_id),
+    })
+}
+
+fn match_saved_monitor<'a>(
+    saved: &SavedWindowPlacement,
+    live: &'a [DisplayInfo],
+) -> Option<&'a DisplayInfo> {
+    if let Some(path) = saved
+        .monitor_device_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        && let Some(found) = live.iter().find(|d| {
+            d.monitor_device_path
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(path))
+        })
+    {
+        return Some(found);
+    }
+
+    if let (Some(v), Some(p)) = (saved.edid_vendor_id, saved.edid_product_id)
+        && (v != 0 || p != 0)
+        && let Some(found) = live
+            .iter()
+            .find(|d| d.edid_vendor_id == Some(v) && d.edid_product_id == Some(p))
+    {
+        return Some(found);
+    }
+
+    if let Some(fp) = saved
+        .monitor_fingerprint
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        && let Some(found) = live
+            .iter()
+            .find(|d| d.stable_fingerprint().eq_ignore_ascii_case(fp))
+    {
+        return Some(found);
+    }
+
+    None
+}
+
+fn find_display_for_rect<'a>(rect: &Rect, live: &'a [DisplayInfo]) -> Option<&'a DisplayInfo> {
+    let cx = rect.left + rect.width() / 2;
+    let cy = rect.top + rect.height() / 2;
+    if let Some(by_center) = live.iter().find(|d| {
+        cx >= d.bounds.left && cx < d.bounds.right && cy >= d.bounds.top && cy < d.bounds.bottom
+    }) {
+        return Some(by_center);
+    }
+
+    let mut best: Option<(i64, &'a DisplayInfo)> = None;
+    for d in live {
+        let ow = (rect.right.min(d.bounds.right) - rect.left.max(d.bounds.left)).max(0);
+        let oh = (rect.bottom.min(d.bounds.bottom) - rect.top.max(d.bounds.top)).max(0);
+        let area = i64::from(ow) * i64::from(oh);
+        if area > 0 && best.is_none_or(|(best_area, _)| area > best_area) {
+            best = Some((area, d));
+        }
+    }
+    best.map(|(_, d)| d)
+}
+
+fn clamp_dim(desired: i32, min_dim: i32, max_avail: i32) -> i32 {
+    let avail = max_avail.max(240);
+    let floor = min_dim.min(avail);
+    desired.clamp(floor, avail)
+}
+
+fn clamp_rect_to_work_area(
+    desired_left: i32,
+    desired_top: i32,
+    desired_w: i32,
+    desired_h: i32,
+    work_area: &Rect,
+    min_width: i32,
+    min_height: i32,
+) -> Rect {
+    let w = clamp_dim(desired_w, min_width, work_area.width());
+    let h = clamp_dim(desired_h, min_height, work_area.height());
+    let max_left = (work_area.right - w).max(work_area.left);
+    let max_top = (work_area.bottom - h).max(work_area.top);
+    let left = desired_left.clamp(work_area.left, max_left);
+    let top = desired_top.clamp(work_area.top, max_top);
+    Rect::new(left, top, left + w, top + h)
+}
+
 /// Parse a comma-separated `selectedmonitors:s:` string into zero-based monitor IDs.
 pub fn parse_selected_monitors(raw: &str) -> Result<Vec<u32>, String> {
     let mut ids = Vec::new();
@@ -861,5 +1110,79 @@ mod tests {
         assert!(restored.right <= portrait_work.right - 40);
         assert!(restored.top >= portrait_work.top + 40);
         assert!(restored.bottom <= portrait_work.bottom - 40);
+    }
+
+    #[test]
+    fn window_placement_follows_physical_monitor_across_dock_coordinate_shift() {
+        let d0 = mk_display(0, 0, 0, 2560, 1440, 100, r"\\?\DISPLAY#DEL#left");
+        let d1 = mk_display(1, 2560, 0, 1920, 1080, 100, r"\\?\DISPLAY#AOC#right");
+        let before = vec![d0.clone(), d1.clone()];
+
+        // User placed editor on right monitor (d1) at offset (120, 60), size 1360x860
+        let win_rect = Rect::new(2560 + 120, 60, 2560 + 120 + 1360, 60 + 860);
+        let saved = capture_window_placement(win_rect, win_rect, false, &before);
+        assert_eq!(saved.work_area_offset_x, 120);
+        assert_eq!(saved.work_area_offset_y, 60);
+        assert!(!saved.maximized);
+
+        // After re-docking, AOC monitor is now on the LEFT at x=-1920 with mstsc_id=0
+        let d1_moved = mk_display(0, -1920, 0, 1920, 1080, 100, r"\\?\DISPLAY#AOC#right");
+        let d0_moved = mk_display(1, 0, 0, 2560, 1440, 100, r"\\?\DISPLAY#DEL#left");
+        let after = vec![d1_moved, d0_moved];
+
+        let resolved = resolve_window_placement(&saved, &after, 760, 560).unwrap();
+        assert_eq!(resolved.matched_mstsc_id, Some(0));
+        assert_eq!(resolved.bounds, Rect::new(-1920 + 120, 60, -1920 + 120 + 1360, 60 + 860));
+        assert!(!resolved.maximized);
+    }
+
+    #[test]
+    fn window_placement_handles_aero_snap_maximized_on_second_monitor_and_disconnect_fallback() {
+        let d0 = mk_display(0, 0, 0, 1920, 1080, 100, r"\\?\DISPLAY#LGD#laptop");
+        let d1 = mk_display(1, 1920, 0, 2560, 1440, 100, r"\\?\DISPLAY#DEL#external");
+        let docked = vec![d0.clone(), d1];
+
+        // Restored rect was on laptop (d0), then user snapped/maximized onto external (d1)
+        let normal_d0 = Rect::new(100, 80, 100 + 1240, 80 + 820);
+        let max_d1 = Rect::new(1912, -8, 1920 + 2568, 1408);
+        let saved = capture_window_placement(normal_d0, max_d1, true, &docked);
+        assert!(saved.maximized);
+        assert_eq!(saved.monitor_device_path.as_deref(), Some(r"\\?\DISPLAY#DEL#external"));
+
+        // Reopen while still docked -> opens maximized on external monitor (d1)
+        let res_docked = resolve_window_placement(&saved, &docked, 760, 560).unwrap();
+        assert_eq!(res_docked.matched_mstsc_id, Some(1));
+        assert!(res_docked.maximized);
+        assert!(res_docked.bounds.left >= 1920);
+
+        // Undock (only laptop d0 remains) -> falls back safely onto laptop work_area, never off-screen
+        let undocked = vec![d0];
+        let res_undocked = resolve_window_placement(&saved, &undocked, 760, 560).unwrap();
+        assert_eq!(res_undocked.matched_mstsc_id, Some(0));
+        assert!(res_undocked.bounds.left >= 0);
+        assert!(res_undocked.bounds.right <= 1920);
+        assert!(res_undocked.bounds.top >= 0);
+        assert!(res_undocked.bounds.bottom <= 1040);
+    }
+
+    #[test]
+    fn window_placement_clamps_oversized_4k_window_to_smaller_laptop_screen() {
+        let big_saved = SavedWindowPlacement {
+            schema_version: 1,
+            monitor_fingerprint: Some("path:gone".to_owned()),
+            monitor_device_path: Some("gone".to_owned()),
+            edid_vendor_id: None,
+            edid_product_id: None,
+            bounds: Rect::new(3000, 200, 3000 + 2400, 200 + 1600),
+            work_area_offset_x: 100,
+            work_area_offset_y: 100,
+            maximized: false,
+        };
+        let laptop = vec![mk_display(0, 0, 0, 1366, 768, 100, "laptop")];
+        let res = resolve_window_placement(&big_saved, &laptop, 760, 560).unwrap();
+        assert_eq!(res.bounds.width(), 1366);
+        assert_eq!(res.bounds.height(), 728);
+        assert_eq!(res.bounds.left, 0);
+        assert_eq!(res.bounds.top, 0);
     }
 }
